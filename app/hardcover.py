@@ -209,6 +209,18 @@ class HardcoverClient:
         data = self.query(q, {"ids": ids})
         return data.get("series") or []
 
+    def about_series(self, ids: list[int]) -> dict[int, dict]:
+        """Blurb, rating and cover for many series in one call; the first book speaks for the series when it has no text of its own."""
+        data = self.query("""query($ids: [Int!]!) { series(where: {id: {_in: $ids}}) { id description
+            book_series(where: {position: {_eq: 1}, book: {compilation: {_eq: false}}}, order_by: {book: {users_count: desc}}, limit: 1) {
+              book { title description rating ratings_count image { url } } } } }""", {"ids": ids})
+        out = {i: {} for i in ids}
+        for s in data.get("series") or []:
+            b = (s["book_series"] or [{}])[0].get("book") or {}
+            out[s["id"]] = {"blurb": s["description"] or b.get("description"), "blurb_from": None if s["description"] else b.get("title"),
+                            "rating": b.get("rating"), "ratings_count": b.get("ratings_count") or 0, "image": (b.get("image") or {}).get("url")}
+        return out
+
     # ---- book enrichment -------------------------------------------------------------
     BOOK_FIELDS = """id title slug pages rating ratings_count release_date cached_tags users_count
                      contributions { contribution author { id name } }"""

@@ -1,3 +1,6 @@
+import re
+import json
+import html
 import asyncio
 import csv
 import io
@@ -586,6 +589,64 @@ def want_remove(wid: int):
     except KeyError:
         raise HTTPException(404, "No such entry")
     return {"ok": True}
+
+
+def _plain(text: str | None) -> str:
+    text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", text or "")
+    return re.sub(r"\n\s*\n+", "\n", html.unescape(re.sub(r"<[^>]+>", "", text))).strip()
+
+
+@app.get("/api/want/{wid}/about")
+def want_about(wid: int):
+    """Blurb, cover, rating and narrator for one entry. Hardcover is asked at most once per series, up to 50 series per call."""
+    with lock:
+        row = conn.execute("SELECT w.id, t.hardcover_series_id AS hc FROM want_list w LEFT JOIN tracked_series t ON t.id = w.series_id WHERE w.id = ?",
+                           (wid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "not on the list")
+        entry = next(e for e in want.listing(conn) if e["id"] == wid)
+        known = row["hc"] and conn.execute("SELECT about FROM series_about WHERE hardcover_series_id = ?", (row["hc"],)).fetchone()
+        todo = [] if known or not row["hc"] else [row["hc"]] + [r[0] for r in conn.execute(
+            """SELECT DISTINCT t.hardcover_series_id FROM want_list w JOIN tracked_series t ON t.id = w.series_id
+               WHERE t.hardcover_series_id IS NOT NULL AND t.hardcover_series_id != ? AND w.status NOT IN ('done', 'dropped') AND w.desire > 1
+               AND t.hardcover_series_id NOT IN (SELECT hardcover_series_id FROM series_about) LIMIT 49""", (row["hc"],))]
+    about = json.loads(known[0]) if known else {}
+    if todo:
+        try:
+            got = HardcoverClient(min_interval=.3).about_series(todo)
+            about = got[row["hc"]]
+            with lock:
+                conn.executemany("INSERT OR REPLACE INTO series_about VALUES (?, ?)", [(k, json.dumps(v)) for k, v in got.items()])
+                conn.commit()
+        except HardcoverError as e:
+            log.warning("no blurbs from Hardcover: %s", e)  # the panel still works without
+    items = [b["item_id"] for b in entry["books"] if b["item_id"]]
+    out = {"blurb": _plain(about.get("blurb")), "blurb_from": about.get("blurb_from"), "rating": about.get("rating"),
+           "ratings_count": about.get("ratings_count") or 0, "cover": f"/api/abs/cover/{items[0]}" if items else about.get("image"), "narrator": None}
+    if items:
+        try:
+            m = abs_.AbsClient().item(items[0])["media"]["metadata"]
+            out["narrator"] = ", ".join(m.get("narrators") or []) or None
+            if not out["blurb"] and m.get("description"):
+                out |= {"blurb": _plain(m["description"]), "blurb_from": m.get("title")}
+        except (abs_.AbsError, KeyError, TypeError) as e:
+            log.warning("no details from Audiobookshelf: %s", e)
+    return out
+
+
+@app.get("/api/abs/cover/{item_id}")
+def abs_cover(item_id: str):
+    """Cover picture of one of your audiobooks."""
+    with lock:
+        if not conn.execute("SELECT 1 FROM abs_items WHERE item_id = ?", (item_id,)).fetchone():
+            raise HTTPException(404, "unknown audiobook")
+    try:
+        data, kind = abs_.AbsClient().cover(item_id)
+    except abs_.AbsError as e:
+        raise HTTPException(404, str(e))
+    if not kind.startswith("image/") or "svg" in kind:
+        raise HTTPException(404, "no cover")
+    return Response(data, media_type=kind, headers={"Cache-Control": "private, max-age=604800"})
 
 
 @app.get("/api/want/search")

@@ -262,3 +262,20 @@ def test_listing_filters(tmp_path, monkeypatch):
 def test_missing_books_are_numbered_when_only_a_count_is_known(conn):
     want.add(conn, "Uncharted", "X", total_books=3)
     assert entry(conn, "Uncharted")["missing"] == [{"position": n, "title": None} for n in (1, 2, 3)]
+
+
+def test_about_asks_hardcover_once_for_everything(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    c = db.connect(tmp_path / "a.db"); monkeypatch.setattr(main, "conn", c)
+    a = want.add(c, "Saga", "A. Writer", hardcover_series_id=99, hc_data=hc_series())
+    b = want.add(c, "Other", "B", hardcover_series_id=98, hc_data={**hc_series(), "id": 98, "name": "Other"})
+    calls = []
+
+    class HC:
+        def __init__(self, **k): pass
+        def about_series(self, ids): calls.append(sorted(ids)); return {i: {"blurb": "<p>Hi &amp; bye</p>", "image": None} for i in ids}
+    monkeypatch.setattr(main, "HardcoverClient", HC)
+    t = TestClient(main.app)
+    assert t.get(f"/api/want/{a}/about").json()["blurb"] == t.get(f"/api/want/{b}/about").json()["blurb"] == "Hi & bye"
+    assert calls == [[98, 99]] and t.get("/api/want/999/about").status_code == 404 and t.get("/api/abs/cover/nope").status_code == 404

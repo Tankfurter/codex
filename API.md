@@ -25,6 +25,7 @@ curl -s localhost:8000/api/summary | jq .whats_next
 | `GET /api/want?status=&stage=&complete=&category=&q=` | local | The list, best pick first. `complete`: `yes` `no` `unknown`. Series with desire 1 ("not interested") are left out unless you use `hidden=yes`, `hidden=only` or search with `q` |
 | `POST /api/want` | HC 0–1 | Add. 409 if already listed |
 | `PATCH /api/want/{id}` | local | Send only the fields to change |
+| `GET /api/want/{id}/about` | ≤1 call, then stored | Blurb, cover, rating, narrator. One call covers up to 50 series |
 | `DELETE /api/want/{id}` | local | Remove. To keep a record, set `status` to `done` or `dropped` instead; to hide it, set `desire` to 1 |
 | `GET /api/want/search?q=&author=&hardcover=false` | local, or HC 1–2 | Find a series to add. Hardcover searches are cached 14 days |
 | `GET /api/want/suggestions` | local | Downloaded or shelved to-read, but not started or listed |

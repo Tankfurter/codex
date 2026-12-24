@@ -4,7 +4,7 @@
 TABS.splice(1, 0, ["next", "What's next"], ["audio", "Audiobooks"]);
 
 let WANT = null, SUGGEST = null, ABS = null, ABS_STATUS = null, FINISH = null;  // fetched on demand, cleared by load()
-let wantView = "active", wantQ = "", wantOpen = new Set(), found = null, sheetPreview = null;
+let wantView = "active", wantQ = "", found = null, sheetPreview = null;
 let SHEET = null, sheetSetup = false, sheetResult = null, GAPS = null, gapsAll = false;
 let absQ = "", absView = "unread", absOpen = new Set(), finishPct = 85;
 let absLib = localStorage.getItem("absLib") || "";
@@ -126,6 +126,7 @@ function drawWant() {
   if (t) $(".table-wrap", box).scrollTop = top;
   if (at != null) $(`[data-wfilter="${at}"]`, box)?.focus();
   drawDownloads();  // hiding or finishing a series changes what to download
+  drawPanel();
 }
 document.addEventListener("change", e => {
   const i = e.target.dataset?.wfilter;
@@ -149,9 +150,9 @@ function wantTable() {
   return `${count}<datalist id="cats">${[...new Set(WANT.map(e => e.category).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("")}</datalist>
   <div class="table-wrap tall"><table class="want"><thead><tr>${COLS.map(c => `<th>${c.h}</th>`).join("")}<th></th></tr>${filterRow}</thead><tbody>
   ${rows.length ? "" : `<tr><td colspan="8"><div class="empty">Nothing matches.</div></td></tr>`}${rows.map(e => {
-    const st = STAGE[e.stage], open = wantOpen.has(e.id), unmatched = e.kind === "series" && e.match_status === "unmatched";
+    const st = STAGE[e.stage], unmatched = e.kind === "series" && e.match_status === "unmatched";
     return `<tr class="${e.hidden ? "ignored" : ""}"><td data-v="${e.desire}">${heat(e)}</td>
-      <td data-v="${esc(e.name)}"><button class="disclose" data-w="open" data-id="${e.id}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b>${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
+      <td data-v="${esc(e.name)}">${panelLink(e)}${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
         <div class="sub">${esc(e.author || "unknown author")}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<div class="small clamp">${esc(e.notes)}</div>` : ""}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
@@ -161,22 +162,65 @@ function wantTable() {
         <option value="true" ${e.is_complete_overridden && e.is_complete ? "selected" : ""}>Complete</option><option value="false" ${e.is_complete_overridden && !e.is_complete ? "selected" : ""}>Ongoing</option></select></td>
       <td data-v="${STATUS[e.status]}"><select class="cell" data-wf="status" data-id="${e.id}" aria-label="Status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? "selected" : ""}>${v}</option>`).join("")}</select></td>
       <td><span class="row-actions">${isActive(e) ? `<button class="mini" data-w="done" data-id="${e.id}">Done</button>`
-        : `<button class="mini" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>
-      ${open ? `<tr class="detail"><td></td><td colspan="7">${wantDetail(e, unmatched)}</td></tr>` : ""}`;
+        : `<button class="mini" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>`;
   }).join("")}</tbody></table></div>
   <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
 }
-function wantDetail(e, unmatched) {
-  const link = e.series_id && (unmatched || e.match_status !== "pending") ? `<details ${unmatched ? "open" : ""}><summary class="small muted">${unmatched ? "Pick the right series on Hardcover" : "Wrong series? Change the Hardcover link"}</summary>
+// ------------------------------------------------------------ series panel ---
+let panelId = null;
+const ABOUT = new Map();  // want id -> blurb, cover, rating
+const panelLink = e => `<button class="linkish" data-w="panel" data-id="${e.id}">${esc(e.name)}</button>`;
+function openPanel(id) {
+  let d = $("#panel");
+  if (!d) {
+    d = document.createElement("dialog"); d.id = "panel"; d.innerHTML = "<div></div>"; document.body.append(d);
+    d.addEventListener("click", e => { if (e.target === d) d.close(); });  // a click outside closes it
+    d.addEventListener("close", () => { panelId = null; document.body.append($("#toast")); });
+  }
+  panelId = id; drawPanel(); d.scrollTop = 0;
+  if (!d.open) d.showModal();
+  d.append($("#toast"));  // messages would otherwise sit behind the panel
+  if (!ABOUT.has(id)) api("GET", `/api/want/${id}/about`).then(a => ABOUT.set(id, a), () => ABOUT.set(id, {})).then(() => { if (panelId === id) drawAbout(); });
+}
+function drawAbout() {
+  const a = ABOUT.get(panelId), img = $("#p-cover"), box = $("#p-about");
+  if (!a || !box) return;
+  if (a.cover) { img.onerror = () => (img.hidden = true); img.src = a.cover; img.hidden = false; }
+  box.innerHTML = `${a.blurb ? `${a.blurb_from ? `<div class="small muted">From “${esc(a.blurb_from)}”</div>` : ""}<p class="blurb">${esc(a.blurb)}</p>` : `<p class="small muted">No description available.</p>`}
+    <p class="small muted">${[a.ratings_count > 2 && a.rating ? `Rated ${a.rating.toFixed(1)} by ${fmt(a.ratings_count)} on Hardcover` : "", a.narrator ? `Narrated by ${esc(a.narrator)}` : ""].filter(Boolean).join(" · ")}</p>`;
+}
+function drawPanel() {
+  const d = $("#panel"), e = WANT?.find(x => x.id === panelId);
+  if (!d || panelId == null) return;
+  if (!e) return d.close();
+  const st = STAGE[e.stage], unmatched = e.kind === "series" && e.match_status === "unmatched", keep = d.scrollTop;
+  const line = (b, tail) => `<div><span class="muted">${b.position == null ? "" : num(b.position)}</span> ${esc(b.title)} <span class="small muted">${tail}</span></div>`;
+  const out = e.books.filter(b => b.released), have = out.filter(b => b.downloaded && !b.read), read = out.filter(b => b.read), soon = e.books.filter(b => !b.released);
+  const sec = (title, n, html, note = "") => n ? `<section><h4>${title} <span class="muted">${n}</span></h4>${note}${html}</section>` : "";
+  const pick = e.series_id && (unmatched || e.match_status !== "pending") ? `<details ${unmatched ? "open" : ""}><summary class="small muted">${unmatched ? "Pick the right series on Hardcover" : "Wrong series? Change the Hardcover link"}</summary>
     <div class="linker"><input id="q-${e.series_id}" class="search slim" value="${esc(e.name)}" aria-label="Search Hardcover"><button class="mini" data-act="find" data-id="${e.series_id}">Find on Hardcover</button><div id="cand-${e.series_id}"></div></div></details>` : "";
-  return `${e.books.length ? `<div class="vol-list">${e.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position)}</span> ${hcBook(b.slug, esc(b.title))}
-      ${b.read ? pill("read", "s1") : !b.released ? pill(`out ${esc(b.release_date || "TBA")}`, "s4") : b.downloaded ? pill(b.progress > 0 ? `${Math.round(b.progress * 100)}% listened` : "downloaded", "s3") : pill("not downloaded")}</div>`).join("")}</div>` : `<p class="small muted">No books known yet.</p>`}
-    ${e.unmatched_files.length ? `<p class="small muted">Also on Audiobookshelf, not matched to a numbered book: ${e.unmatched_files.map(esc).join(", ")}</p>` : ""}
-    <div class="toolbar"><input class="search" value="${esc(e.notes || "")}" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}">
-      <input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></div>${link}`;
+  const complete = e.is_complete == null ? "unknown if complete" : e.is_complete ? "series complete" : "series ongoing";
+  d.setAttribute("aria-label", e.name);
+  d.firstElementChild.innerHTML = `<button class="mini p-close" data-w="panel-close" aria-label="Close">✕</button>
+    <header><img id="p-cover" alt="" hidden><div><h3>${esc(e.name)}</h3><div class="muted">${esc(e.author || "unknown author")}${e.category ? ` · ${esc(e.category)}` : ""}</div>
+      <div style="margin:8px 0">${heat(e)}</div>
+      <div>${pill(st[0], st[1])} ${pill(complete)} ${pill(STATUS[e.status].toLowerCase())}</div>
+      <div class="small" style="margin-top:8px">${[e.hardcover_slug ? hcSeries(e.hardcover_slug, "View on Hardcover ↗") : "", unmatched ? `<span class="muted">Not found on Hardcover</span>` : ""].join("")}</div></div></header>
+    <div class="p-stats"><div><b>${e.total_books ?? "?"}</b>books out</div><div><b>${e.downloaded}</b>downloaded</div><div><b>${e.missing.length}</b>to download</div><div><b>${e.read}</b>read</div><div><b>${e.hours_ready ? hrs(e.hours_ready) : "—"}</b>ready to hear</div></div>
+    ${sec("Left to download", e.missing.length, e.missing.map((m, i) => dlItem(e, m, i)).join(""))}
+    ${sec("Downloaded, not read", have.length, have.map(b => line(b, [b.hours ? hrs(b.hours) : "", b.progress > 0 ? `${Math.round(b.progress * 100)}% listened` : ""].filter(Boolean).join(" · "))).join(""))}
+    ${sec("Read", read.length, read.map(b => line(b, b.downloaded ? "downloaded" : "")).join(""))}
+    ${sec("Not out yet", soon.length, soon.map(b => line(b, b.release_date ? `out ${esc(b.release_date)}` : "date unknown")).join(""))}
+    ${sec("Also on Audiobookshelf", e.unmatched_files.length, e.unmatched_files.map(t => `<div>${esc(t)}</div>`).join(""), `<p class="small muted">Files without a clear book number. They may cover some of the books above.</p>`)}
+    <section><h4>About</h4><div id="p-about"><p class="small muted">Loading…</p></div></section>
+    <section><h4>Your notes</h4><textarea class="search" rows="4" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}">${esc(e.notes || "")}</textarea>
+      <input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></section>
+    ${pick}
+    <footer>${isActive(e) ? `<button class="btn" data-w="done" data-id="${e.id}">Mark as done</button>` : `<button class="btn" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="btn" data-w="remove" data-id="${e.id}">Remove</button></footer>`;
+  drawAbout(); d.scrollTop = keep;
 }
 card({
-  tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort, use the menus under it to filter, or the arrow to see each book.",
+  tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort and use the menus under it to filter. Click a series for its books and details.",
   async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}<button class="btn" data-w="to-downloads">Download checklist ↓</button></div><div id="want-table"></div>`; },
   after(el) {
     $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; drawWant(); });
@@ -190,6 +234,20 @@ let dlAuthor = "", dlAll = false;
 const dlGot = new Set(JSON.parse(localStorage.getItem("dl-got") || "[]"));  // ticked here, not on Audiobookshelf yet
 const dlKey = (e, m, i) => `${e.id}:${m.position ?? m.title ?? `x${i}`}`;
 const dlName = (e, m) => m.title || (m.position == null ? `${e.name}, one more book (number unknown)` : `${e.name} ${num(m.position)}`);
+function dlItem(e, m, i) {
+  const k = dlKey(e, m, i), on = dlGot.has(k);
+  return `<label class="dl-item ${on ? "got" : ""}"><input type="checkbox" data-dl="${esc(k)}" ${on ? "checked" : ""}> ${m.title && m.position != null ? `<span class="muted">${num(m.position)}</span> ` : ""}${esc(dlName(e, m))}</label>`;
+}
+document.addEventListener("change", e => {
+  const k = e.target.dataset?.dl;
+  if (!k) return;
+  dlGot[e.target.checked ? "add" : "delete"](k);
+  const live = new Set(WANT.flatMap(w => w.missing.map((m, i) => dlKey(w, m, i))));  // forget ticks that have since arrived
+  localStorage.setItem("dl-got", JSON.stringify([...dlGot].filter(x => live.has(x))));
+  const inPanel = !!e.target.closest("#panel");
+  drawDownloads(); drawPanel();
+  $(`${inPanel ? "#panel" : "#dl-out"} [data-dl="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+});
 const dlPool = () => WANT.filter(e => isActive(e) && (dlAll || e.missing.length));
 const dlRows = () => dlPool().filter(e => !dlAuthor || e.author === dlAuthor);
 function drawDownloads() {
@@ -204,11 +262,10 @@ function drawDownloads() {
     const chips = [...e.books.filter(b => b.released).map(b => [b.position, b.read ? "read" : b.downloaded ? "have" : "need", b.title]),
       ...e.missing.filter(m => !m.title).map(m => [m.position, "need", dlName(e, m)])].sort((a, b) => (a[0] ?? 1e9) - (b[0] ?? 1e9));
     const word = { read: "read", have: "downloaded", need: "not downloaded" };
-    return `<div class="dl"><div><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b> <span class="sub">${esc(e.author)}</span>
+    return `<div class="dl"><div>${panelLink(e)} <span class="sub">${esc(e.author)}</span>
         <div class="dl-chips">${chips.map(([n, c, t]) => `<span class="dl-chip ${c}" title="${esc(t)}: ${word[c]}">${n == null ? "?" : num(n)}</span>`).join("")}</div>
         <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""}</div></div>
-      <div>${e.missing.length ? e.missing.map((m, i) => { const k = dlKey(e, m, i), on = dlGot.has(k);
-        return `<label class="${on ? "got" : ""}"><input type="checkbox" data-dl="${esc(k)}" ${on ? "checked" : ""}> ${m.title && m.position != null ? `<span class="muted">${num(m.position)}</span> ` : ""}${esc(dlName(e, m))}</label>`; }).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
+      <div>${e.missing.length ? e.missing.map((m, i) => dlItem(e, m, i)).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
   }).join("");
 }
 card({
@@ -228,13 +285,8 @@ card({
       const t = e.target;
       if (t.id === "dl-author") dlAuthor = t.value;
       else if (t.id === "dl-all") dlAll = t.checked;
-      else if (t.dataset.dl) {
-        dlGot[t.checked ? "add" : "delete"](t.dataset.dl);
-        const live = new Set(WANT.flatMap(w => w.missing.map((m, i) => dlKey(w, m, i))));  // forget ticks that have since arrived
-        localStorage.setItem("dl-got", JSON.stringify([...dlGot].filter(k => live.has(k))));
-      } else return;
-      const k = t.dataset.dl; drawDownloads();
-      if (k) $(`[data-dl="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+      else return;
+      drawDownloads();
     });
     $("#dl-copy", el)?.addEventListener("click", () => {
       const text = dlRows().map(e => [e, e.missing.filter((m, i) => !dlGot.has(dlKey(e, m, i)))]).filter(([, ms]) => ms.length)
@@ -315,7 +367,8 @@ async function wantAct(el) {
     await render();
   };
   try {
-    if (a === "open") { wantOpen.has(id) ? wantOpen.delete(id) : wantOpen.add(id); drawWant(); return; }
+    if (a === "panel") return openPanel(id);
+    if (a === "panel-close") return $("#panel").close();
     if (a === "pick") {
       const r = found[el.dataset.src][+el.dataset.i];
       el.disabled = true; el.textContent = "Adding…";

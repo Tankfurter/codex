@@ -211,6 +211,10 @@ CREATE TABLE IF NOT EXISTS goodreads_handled (
 );
 
 -- Google Sheet sync: each row as both sides last agreed on it, so we can tell who changed what.
+CREATE TABLE IF NOT EXISTS series_about (
+    hardcover_series_id INTEGER PRIMARY KEY,
+    about               TEXT NOT NULL                  -- JSON {blurb, blurb_from, rating, ratings_count, image}; fetched once
+);
 CREATE TABLE IF NOT EXISTS sheet_rows (
     want_id INTEGER PRIMARY KEY,
     row     TEXT NOT NULL                              -- JSON {column: text}

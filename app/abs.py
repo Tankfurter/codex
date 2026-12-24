@@ -69,6 +69,18 @@ class AbsClient:
         except ValueError:
             return None  # plain "OK"
 
+    def item(self, item_id: str) -> dict:
+        return self._call("GET", f"/api/items/{urllib.parse.quote(item_id, safe='')}")
+
+    def cover(self, item_id: str, width: int = 240) -> tuple[bytes, str]:
+        req = urllib.request.Request(f"{self.config['url']}/api/items/{urllib.parse.quote(item_id, safe='')}/cover?width={width}",
+                                     headers={"Authorization": f"Bearer {self.config['token']}", "User-Agent": "bookstats/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.read(), r.headers.get_content_type()
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise AbsError(f"No cover: {getattr(e, 'reason', e)}") from e
+
     def libraries(self) -> list[dict]:
         want = self.config["libraries"]
         return [x for x in self._call("GET", "/api/libraries")["libraries"] if x["mediaType"] == "book"
