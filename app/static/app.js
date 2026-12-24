@@ -1091,10 +1091,11 @@ function cmp(a, b) {
 document.addEventListener("click", e => {
   const th = e.target.closest("th");
   if (!th || th.dataset.k != null || !th.textContent.trim() || e.target.closest("input,button,a")) return;
-  const table = th.closest("table"), tbody = table?.tBodies[0];
-  if (!tbody) return;
-  const col = [...th.parentElement.children].indexOf(th);
-  const dir = th.dataset.dir === "asc" ? "desc" : "asc";
+  const table = th.closest("table");
+  if (table?.tBodies[0]) sortTable(table, [...th.parentElement.children].indexOf(th), th.dataset.dir === "asc" ? "desc" : "asc");
+});
+function sortTable(table, col, dir) {
+  const tbody = table.tBodies[0], th = table.tHead.rows[0].cells[col];
   table.querySelectorAll("th[data-dir]").forEach(h => { delete h.dataset.dir; });
   th.dataset.dir = dir;
   const rows = [...tbody.rows].filter(r => !r.classList.contains("detail"));
@@ -1104,7 +1105,8 @@ document.addEventListener("click", e => {
     if (va == null || vb == null) return cmp(va, vb);  // blanks always last
     return dir === "asc" ? cmp(va, vb) : cmp(vb, va); });
   tbody.append(...rows.flatMap(r => detail.get(r) ? [r, detail.get(r)] : [r]));  // opened details stay under their row
-});
+  table.dispatchEvent(new CustomEvent("sorted", { bubbles: true, detail: { col, dir } }));
+}
 
 // ================================================== push to Hardcover ======
 let PUSH = null, pushOpts = { overwrite_ratings: false, include_inferred: true };

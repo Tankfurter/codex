@@ -54,6 +54,11 @@ def _misspelt(a: str, b: str) -> bool:
         p == q or (not p.isdigit() and not q.isdigit() and SequenceMatcher(None, p, q).ratio() >= .7) for p, q in zip(x, y))
 
 
+def is_hidden(w) -> bool:
+    """One dot means "not interested": kept, but out of the way until you give it more dots."""
+    return w["desire"] < 2 and w["status"] in ("want", "waiting")
+
+
 def add(conn, name: str, author: str = "", kind: str = "series", category=None, desire: int = 3, status: str = "want", notes=None, tags=None,
         total_books=None, is_complete=None, hardcover_series_id: int | None = None, hc_data: dict | None = None) -> int:
     """Add an entry. hc_data is the already-fetched Hardcover series (the caller does the network part outside the DB lock).
@@ -204,7 +209,7 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
     complete = w["is_complete"] if w["is_complete"] is not None else w["is_completed"]
     score = w["desire"] * 10 + {"ready": 9, "partial": 5}.get(stage, 0) + (4 if read else 0) + (2 if complete else 0)
     return {"id": w["id"], "kind": w["kind"], "name": w["name"], "author": w["author"] or w["hardcover_author"] or "", "category": w["category"],
-            "desire": w["desire"], "status": w["status"], "notes": w["notes"], "tags": w["tags"], "added_at": w["added_at"], "finished_at": w["finished_at"],
+            "desire": w["desire"], "hidden": is_hidden(w), "status": w["status"], "notes": w["notes"], "tags": w["tags"], "added_at": w["added_at"], "finished_at": w["finished_at"],
             "is_complete": None if complete is None else bool(complete), "is_complete_overridden": w["is_complete"] is not None,
             "total_books": total, "manual_total": w["total_books"], "announced": len(books) - len(out), "read": read, "left": n_left, "downloaded": have,
             "ready": ready, "hours_ready": round(sum((b["hours"] or 0) * (1 - b["progress"]) for b in left if b["downloaded"]), 1),
@@ -255,15 +260,19 @@ def local_matches(conn, q: str) -> list[dict]:
     if len(k) < 2:
         return []
     out = {}
-    listed = {r[0] for r in conn.execute("SELECT series_id FROM want_list WHERE series_id IS NOT NULL")}
+    listed = {r["series_id"]: r for r in conn.execute("SELECT id, series_id, status, desire FROM want_list WHERE series_id IS NOT NULL")}
+    entry = lambda w: {"listed": w is not None, "want_id": w and w["id"], "status": w and w["status"], "hidden": w is not None and is_hidden(w)}
     for t in conn.execute("SELECT * FROM tracked_series ORDER BY LOWER(name)"):
         name, author = t["hardcover_name"] or t["name"], t["hardcover_author"] or t["author"]
         if k in normalize_key(f"{name} {t['name']} {author}"):
             out[abs_.series_key(name)] = {"name": name, "author": author, "hardcover_series_id": t["hardcover_series_id"], "source": "tracked",
-                                          "listed": t["id"] in listed}
+                                          **entry(listed.get(t["id"]))}
+    for w in conn.execute("SELECT * FROM want_list"):  # including done, dropped and hidden
+        if k in normalize_key(f"{w['name']} {w['author']}") and not any(o.get("want_id") == w["id"] for o in out.values()):
+            out[f"want {w['id']}"] = {"name": w["name"], "author": w["author"], "hardcover_series_id": None, "source": w["kind"], **entry(w)}
     for s in suggestions(conn):
         if k in normalize_key(f"{s['name']} {s['author']}"):
-            out.setdefault(abs_.series_key(s["name"]), {"name": s["name"], "author": s["author"], "hardcover_series_id": None, "listed": False,
+            out.setdefault(abs_.series_key(s["name"]), {"name": s["name"], "author": s["author"], "hardcover_series_id": None, **entry(None),
                                                         "source": "audiobookshelf" if s["downloaded"] else "goodreads to-read"})
     return list(out.values())[:12]
 

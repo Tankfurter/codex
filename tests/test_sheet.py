@@ -228,3 +228,32 @@ def test_connect_errors_name_the_real_cause_and_short_address_is_tried(conn, mon
     monkeypatch.setattr(sheet, "caller", caller)
     sheet.connect(conn, "https://script.google.com/a/macros/example.com/s/AK_1-x/exec")
     assert tried == ["https://script.google.com/macros/s/AK_1-x/exec"] == [db.get_setting(conn, "sheet_url")]
+
+
+# ------------------------------------------------------------------------ not interested ----
+def test_one_dot_hides_costs_nothing_and_comes_back(conn, gs):
+    from app import series
+    a = want.add(conn, "Alpha", "X", desire=1)
+
+    class NoCalls:
+        def __getattr__(self, name): raise AssertionError("no Hardcover calls for hidden series")
+    assert entry(conn, "Alpha")["hidden"] and series.match_series(conn, NoCalls(), report=lambda m: None) == (0, 0)
+    assert want.local_matches(conn, "alpha")[0]["hidden"]
+    sheet.sync(conn, gs)
+    gs.set("Alpha", "Desire", 4)  # the sheet's Desire column works the same way
+    sheet.sync(conn, gs)
+    assert not entry(conn, "Alpha")["hidden"]
+    want.update(conn, a, {"desire": 1, "status": "reading"})
+    assert not entry(conn, "Alpha")["hidden"]  # never hide what you're in the middle of
+
+
+def test_listing_filters(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "conn", db.connect(tmp_path / "f.db"))
+    c = TestClient(main.app)
+    for n, d, k in (("A", 2, True), ("B", 3, None), ("C", 1, False)):
+        assert c.post("/api/want", json={"name": n, "desire": d, "is_complete": k, "category": "Epic"}).status_code == 201
+    names = lambda q="": sorted(e["name"] for e in c.get(f"/api/want{q}").json())
+    assert names() == ["A", "B"] and names("?hidden=only") == ["C"] and names("?hidden=yes") == ["A", "B", "C"]
+    assert names("?complete=yes") == ["A"] and names("?complete=unknown") == ["B"] and names("?q=c&category=epic") == ["A", "B", "C"]

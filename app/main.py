@@ -104,7 +104,7 @@ def sync_due() -> bool:
         return False
     with lock:
         last = series.last_sync(conn)
-        pending = conn.execute("SELECT COUNT(*) FROM tracked_series WHERE match_status = 'pending' AND muted = 0").fetchone()[0]
+        pending = conn.execute(f"SELECT COUNT(*) FROM tracked_series WHERE match_status = 'pending' AND muted = 0 AND NOT {series.HIDDEN_ONLY}").fetchone()[0]
     if pending:
         return True
     if not last:
@@ -516,11 +516,17 @@ class WantEdit(BaseModel):
 
 
 @app.get("/api/want")
-def want_listing(status: str | None = None, stage: str | None = None):
-    """Your what's-next list, best pick first. stage: ready | partial | needed | caught_up | unknown."""
+def want_listing(status: str | None = None, stage: str | None = None, complete: Literal["yes", "no", "unknown"] | None = None,
+                 category: str | None = None, q: str | None = None, hidden: Literal["no", "yes", "only"] = "no"):
+    """Your what's-next list, best pick first. stage: ready | partial | needed | caught_up | unknown. complete: is the series finished.
+    Series with desire 1 are "not interested" and left out unless you ask with hidden=yes or hidden=only, or search with q."""
     with lock:
         rows = want.listing(conn)
-    return [e for e in rows if (not status or e["status"] == status) and (not stage or e["stage"] == stage)]
+    text = lambda e: " ".join(str(e[k] or "") for k in ("name", "author", "category", "tags", "notes")).lower()
+    return [e for e in rows if (not status or e["status"] == status) and (not stage or e["stage"] == stage)
+            and (e["hidden"] if hidden == "only" else not e["hidden"] or hidden == "yes" or q)
+            and (not complete or e["is_complete"] is {"yes": True, "no": False, "unknown": None}[complete])
+            and (not category or (e["category"] or "").lower() == category.lower()) and (not q or q.lower() in text(e))]
 
 
 @app.post("/api/want", status_code=201)
@@ -546,7 +552,7 @@ def want_add(body: WantNew):
         raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if entry["match_status"] == "pending":
+    if entry["match_status"] == "pending" and not entry["hidden"]:
         start_sync(enrich=False, reason="new on what's next")
     return entry
 
@@ -560,13 +566,16 @@ def want_edit(wid: int, body: WantEdit):
     try:
         with lock:
             want.update(conn, wid, changes)
-            return next(e for e in want.listing(conn) if e["id"] == wid)
+            entry = next(e for e in want.listing(conn) if e["id"] == wid)
     except KeyError:
         raise HTTPException(404, "No such entry")
     except want.Duplicate as e:
         raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if changes.keys() & {"status", "desire"} and entry["match_status"] == "pending" and not entry["hidden"]:
+        start_sync(enrich=False, reason="back on what's next")  # hidden before it was ever looked up
+    return entry
 
 
 @app.delete("/api/want/{wid}")
@@ -768,7 +777,7 @@ def summary():
         wl, lib, r = want.listing(conn), abs_.library(conn), series.build_radar(conn)
         want.flag_downloaded(conn, r["up_next"])
         reading = [dict(b) for b in conn.execute("SELECT title, author FROM books WHERE removed = 0 AND exclusive_shelf = 'currently-reading'")]
-    active = [e for e in wl if e["status"] not in ("done", "dropped")]
+    active = [e for e in wl if e["status"] not in ("done", "dropped") and not e["hidden"]]
     return {"currently_reading": reading,
             "whats_next": [{k: e[k] for k in pick} for e in active if e["stage"] != "caught_up"][:15],
             "whats_next_counts": dict(Counter(e["stage"] for e in active)),

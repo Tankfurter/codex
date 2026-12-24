@@ -22,15 +22,15 @@ curl -s localhost:8000/api/summary | jq .whats_next
 
 | Endpoint | Cost | Notes |
 |---|---|---|
-| `GET /api/want?status=&stage=` | local | The list, best pick first |
+| `GET /api/want?status=&stage=&complete=&category=&q=` | local | The list, best pick first. `complete`: `yes` `no` `unknown`. Series with desire 1 ("not interested") are left out unless you use `hidden=yes`, `hidden=only` or search with `q` |
 | `POST /api/want` | HC 0–1 | Add. 409 if already listed |
 | `PATCH /api/want/{id}` | local | Send only the fields to change |
-| `DELETE /api/want/{id}` | local | Remove. To keep a record, set `status` to `done` or `dropped` instead |
+| `DELETE /api/want/{id}` | local | Remove. To keep a record, set `status` to `done` or `dropped` instead; to hide it, set `desire` to 1 |
 | `GET /api/want/search?q=&author=&hardcover=false` | local, or HC 1–2 | Find a series to add. Hardcover searches are cached 14 days |
 | `GET /api/want/suggestions` | local | Downloaded or shelved to-read, but not started or listed |
 | `POST /api/want/import` | local, then background | `{"text": "<CSV or pasted cells with a header row>", "dry_run": true}` |
 
-Fields you can set: `name`, `author`, `category`, `desire` (1–5), `status` (`want` `reading` `waiting` `done` `dropped`), `notes`,
+Fields you can set: `name`, `author`, `category`, `desire` (1–5; 1 = not interested: hidden and never looked up while the status is `want` or `waiting`), `status` (`want` `reading` `waiting` `done` `dropped`), `notes`,
 `tags` (relationship types or other labels),
 `total_books` (only used while Hardcover has no book list), `is_complete` (is the *series* finished; `null` = use Hardcover's answer).
 When adding, also `kind` (`series` or `book`) and `hardcover_series_id`.
@@ -59,6 +59,11 @@ curl -s localhost:8000/api/want -H 'Content-Type: application/json' \
 
 # Without an id it's matched in the background (check match_status a minute later)
 curl -s localhost:8000/api/want -H 'Content-Type: application/json' -d '{"name": "Cradle", "author": "Will Wight"}'
+
+# Finished series I could start tonight; then hide one, and find hidden ones later
+curl -s 'localhost:8000/api/want?complete=yes&stage=ready' | jq '.[].name'
+curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"desire": 1}'
+curl -s 'localhost:8000/api/want?hidden=only' | jq '.[] | {id, name}'
 
 # Change or finish an entry
 curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"desire": 5, "notes": "after Dune"}'

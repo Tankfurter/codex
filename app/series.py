@@ -146,9 +146,14 @@ def _match_in_batches(client: HardcoverClient, rows, report: Progress) -> tuple[
     return hits, misses
 
 
+# Series that are only here because you gave them one dot (hidden, not interested): never spend Hardcover calls on these.
+HIDDEN_ONLY = """(source = 'want' AND id IN (SELECT series_id FROM want_list WHERE desire = 1 AND status IN ('want', 'waiting'))
+                   AND id NOT IN (SELECT series_id FROM books WHERE removed = 0 AND series_id IS NOT NULL))"""
+
+
 def match_series(conn, client: HardcoverClient, retry_unmatched=False, report: Progress = print) -> tuple[int, int]:
     statuses = ("pending", "unmatched") if retry_unmatched else ("pending",)
-    rows = conn.execute(f"SELECT * FROM tracked_series WHERE muted = 0 AND match_status IN ({','.join('?' * len(statuses))}) "
+    rows = conn.execute(f"SELECT * FROM tracked_series WHERE muted = 0 AND NOT {HIDDEN_ONLY} AND match_status IN ({','.join('?' * len(statuses))}) "
                         "ORDER BY id", statuses).fetchall()
     matched = unmatched = 0
     known, misses = _match_in_batches(client, rows, report) if len(rows) > 1 else ({}, set())
@@ -214,7 +219,7 @@ def due_series(conn, force=False, today: date | None = None) -> dict[int, list[i
     """Hardcover series id -> local ids that need refetching.
 
     Release lists change slowly, so: a series with a book due in the next 60 days (or just out) is checked daily, other
-    ongoing series every 3 days, finished ones monthly. Series only on the what's-next list stop once dropped.
+    ongoing series every 3 days, finished ones monthly. Series only on the what's-next list stop once dropped or hidden.
     """
     today = today or date.today()
     soon = {r[0] for r in conn.execute("SELECT DISTINCT series_id FROM series_releases WHERE release_date BETWEEN ? AND ?",
@@ -223,7 +228,7 @@ def due_series(conn, force=False, today: date | None = None) -> dict[int, list[i
     for r in conn.execute("""SELECT t.id, t.hardcover_series_id AS hc, t.is_completed, t.last_synced_at FROM tracked_series t
                              WHERE t.muted = 0 AND t.match_status IN ('matched', 'manual') AND t.hardcover_series_id IS NOT NULL
                              AND (t.source != 'want' OR EXISTS (SELECT 1 FROM books b WHERE b.series_id = t.id AND b.removed = 0)
-                                  OR EXISTS (SELECT 1 FROM want_list w WHERE w.series_id = t.id AND w.status != 'dropped'))"""):
+                                  OR EXISTS (SELECT 1 FROM want_list w WHERE w.series_id = t.id AND w.status != 'dropped' AND NOT (w.desire = 1 AND w.status IN ('want', 'waiting'))))"""):
         groups[int(r["hc"])].append(int(r["id"]))
         every = 1 if r["id"] in soon else 30 if r["is_completed"] else 3
         if force or not r["last_synced_at"] or r["last_synced_at"][:10] <= (today - timedelta(days=every)).isoformat():

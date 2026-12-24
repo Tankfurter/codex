@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS want_list (
     author         TEXT NOT NULL DEFAULT '',
     normalized_key TEXT UNIQUE NOT NULL,
     category       TEXT,
-    desire         INTEGER NOT NULL DEFAULT 3,         -- 1..5
+    desire         INTEGER NOT NULL DEFAULT 3,         -- 1..5; 1 = not interested, hidden
     status         TEXT NOT NULL DEFAULT 'want',       -- want | reading | waiting | done | dropped
     notes          TEXT,
     tags           TEXT,                               -- relationship types etc., free text

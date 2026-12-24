@@ -24,20 +24,21 @@ const STAGE = {
   unknown: ["looking up…", "s4", "No book list from Hardcover yet"],
 };
 const STATUS = { want: "Want to read", reading: "Reading", waiting: "Waiting for release", done: "Done", dropped: "Dropped" };
-const isActive = e => e.status !== "done" && e.status !== "dropped";
+const isActive = e => e.status !== "done" && e.status !== "dropped" && !e.hidden;
 const VIEWS = {
-  active: ["On the list", isActive, "everything not done or dropped"],
+  active: ["On the list", isActive, "still to read"],
   ready: ["Ready to start", e => isActive(e) && (e.stage === "ready" || e.stage === "partial"), "next book is downloaded"],
   needed: ["Need downloads", e => isActive(e) && e.missing.length > 0, "missing one or more books"],
-  finished: ["Done & dropped", e => !isActive(e), "kept for reference"],
+  finished: ["Done & dropped", e => e.status === "done" || e.status === "dropped", "kept for reference"],
+  hidden: ["Not interested", e => e.hidden, "one dot, hidden"],
 };
 
-const loadWant = async (fresh = false) => (WANT = !fresh && WANT || await api("GET", "/api/want"));
+const loadWant = async (fresh = false) => (WANT = !fresh && WANT || await api("GET", "/api/want?hidden=yes"));
 async function refreshWant() {
   await loadWant(true);
   const t = $("#want-tiles"), l = $("#want-table");
   if (t) t.innerHTML = wantTiles();
-  if (l) l.innerHTML = wantTable();
+  if (l) drawWant();
 }
 
 // ----------------------------------------------------------- what's next -----
@@ -50,7 +51,7 @@ card({
   async html() { await loadWant(); return `<div class="tiles" id="want-tiles">${wantTiles()}</div>`; },
   after(el) { el.addEventListener("click", e => { const b = e.target.closest("[data-wview]"); if (b) { wantView = b.dataset.wview; refreshWantLocal(); } }); },
 });
-function refreshWantLocal() { $("#want-tiles").innerHTML = wantTiles(); $("#want-table").innerHTML = wantTable(); }
+function refreshWantLocal() { $("#want-tiles").innerHTML = wantTiles(); drawWant(); }
 
 card({
   tab: "next", span: 12, title: "Add to the list", sub: "Series you already track or own are found instantly. Hardcover is only asked when you press the button.",
@@ -68,7 +69,7 @@ card({
       if (!found || !q) { box.innerHTML = ""; return; }
       const taken = new Set(found.local.map(r => r.hardcover_series_id).filter(Boolean));
       const row = (r, i, src) => `<div class="cand"><b>${hcSeries(r.slug, esc(r.name))}</b> <span class="small muted">${esc(r.author || "unknown author")}${r.books ? ` · ${r.books} books` : ""}${r.source ? ` · ${esc(r.source)}` : ""}</span>
-        ${r.listed ? `<span class="pill">on your list</span>` : `<button class="mini" type="button" data-w="pick" data-src="${src}" data-i="${i}">Add</button>`}</div>`;
+        ${r.listed ? `<span class="pill">${isActive(r) ? "on your list" : r.hidden ? "not interested" : esc(STATUS[r.status].toLowerCase())}</span>${isActive(r) ? "" : ` <button class="mini" type="button" data-w="restore" data-id="${r.want_id}" data-desire="${r.hidden ? "" : "keep"}">Bring back</button>`}` : `<button class="mini" type="button" data-w="pick" data-src="${src}" data-i="${i}">Add</button>`}</div>`;
       const hc = found.hardcover?.map((r, i) => taken.has(r.id) ? "" : row(r, i, "hardcover")).join("");
       box.innerHTML = found.local.map((r, i) => row(r, i, "local")).join("")
         + (found.busy ? `<div class="small muted">Searching Hardcover…</div>` : found.error ? `<div class="small" style="color:var(--neg)">${esc(found.error)}</div>`
@@ -94,7 +95,7 @@ card({
 });
 
 function heat(e) {
-  return `<span class="desire" role="group" aria-label="Desire to read">${[1, 2, 3, 4, 5].map(n => `<button class="${n <= e.desire ? "on" : ""}" data-w="desire" data-id="${e.id}" data-n="${n}" title="Desire ${n} of 5" aria-label="Desire ${n} of 5"></button>`).join("")}</span>`;
+  return `<span class="desire" role="group" aria-label="Desire to read">${[1, 2, 3, 4, 5].map(n => `<button class="${n <= e.desire ? "on" : ""}" data-w="desire" data-id="${e.id}" data-n="${n}" title="${n === 1 ? "1 of 5: not interested, hides it" : `Desire ${n} of 5`}" aria-label="Desire ${n} of 5${n === 1 ? ", not interested, hides it" : ""}"></button>`).join("")}</span>`;
 }
 function bookMeter(e) {
   if (!e.total_books) return `<span class="small muted">${e.downloaded ? `${e.downloaded} downloaded` : "no book list yet"}</span>`;
@@ -102,16 +103,54 @@ function bookMeter(e) {
   return `<div class="meter stacked"><div style="width:${pct(e.read)}%;background:var(--s1)"></div><div style="width:${pct(e.ready)}%;background:var(--s3)"></div></div>
     <span class="small muted">${e.read} of ${e.total_books} read · ${e.left} left${e.announced ? ` · ${e.announced} announced` : ""}</span>`;
 }
+// One menu per column. options(rows) -> [[value, label]], test(entry, value). Filters and sorting survive every redraw.
+const uniq = (rows, f) => [...new Set(rows.map(f).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map(v => [v, v]);
+const COLS = [
+  { h: "Desire", all: "Any", options: () => [["5", "5"], ["4", "4 or more"], ["3", "3 or more"], ["low", "1 or 2"]], test: (e, v) => v === "low" ? e.desire < 3 : e.desire >= +v },
+  { h: "Series", all: "Any author", options: r => uniq(r, e => e.author), test: (e, v) => e.author === v },
+  { h: "Category", all: "Any", options: r => [["-", "No category"], ...uniq(r, e => e.category)], test: (e, v) => v === "-" ? !e.category : e.category === v },
+  { h: "Books", all: "Any", options: () => [["new", "Not started"], ["mid", "Part read"], ["left", "Some left to read"], ["none", "Nothing left"]],
+    test: (e, v) => v === "new" ? !e.read : v === "mid" ? e.read > 0 && e.left > 0 : v === "left" ? e.left !== 0 : e.left === 0 },
+  { h: "Audiobooks", all: "Any", options: () => [...["ready", "partial", "needed", "caught_up"].map(k => [k, STAGE[k][0][0].toUpperCase() + STAGE[k][0].slice(1)]), ["zero", "None downloaded"], ["nohc", "Not on Hardcover"]],
+    test: (e, v) => v === "zero" ? !e.downloaded : v === "nohc" ? e.match_status === "unmatched" : e.stage === v },
+  { h: "Series complete", all: "Any", options: () => [["yes", "Complete"], ["no", "Ongoing"], ["?", "Unknown"]], test: (e, v) => v === "?" ? e.is_complete == null : e.is_complete === (v === "yes") },
+  { h: "Status", all: "Any", options: r => Object.entries(STATUS).filter(([k]) => r.some(e => e.status === k)), test: (e, v) => e.status === v },
+];
+let wantFilter = {}, wantSort = null;  // {column index: value}, {col, dir}
+document.addEventListener("sorted", e => { if (e.target.matches("table.want")) wantSort = e.detail; });
+function drawWant() {
+  const box = $("#want-table"), at = document.activeElement?.dataset?.wfilter, top = $(".table-wrap", box)?.scrollTop || 0;
+  box.innerHTML = wantTable();
+  const t = $("table.want", box);
+  if (t && wantSort) sortTable(t, wantSort.col, wantSort.dir);
+  if (t) $(".table-wrap", box).scrollTop = top;
+  if (at != null) $(`[data-wfilter="${at}"]`, box)?.focus();
+}
+document.addEventListener("change", e => {
+  const i = e.target.dataset?.wfilter;
+  if (i == null) return;
+  if (e.target.value) wantFilter[i] = e.target.value; else delete wantFilter[i];
+  drawWant();
+});
+
 function wantTable() {
-  const q = wantQ.toLowerCase();
-  const rows = WANT.filter(VIEWS[wantView][1]).filter(e => `${e.name} ${e.author} ${e.category || ""} ${e.tags || ""} ${e.notes || ""}`.toLowerCase().includes(q));
-  if (!rows.length) return `<div class="empty">${WANT.length ? "Nothing matches this view." : "Your list is empty. Add a series above, pick from the suggestions, or paste your spreadsheet below."}</div>`;
-  return `<datalist id="cats">${[...new Set(WANT.map(e => e.category).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("")}</datalist>
-  <div class="table-wrap tall"><table class="want"><thead><tr><th>Desire</th><th>Series</th><th>Category</th><th>Books</th><th>Audiobooks</th><th>Series complete</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map(e => {
+  const q = wantQ.trim().toLowerCase(), used = Object.entries(wantFilter);
+  if (!WANT.length) return `<div class="empty">Your list is empty. Add a series above, pick from the suggestions, or connect your sheet below.</div>`;
+  const hit = e => `${e.name} ${e.author} ${e.category || ""} ${e.tags || ""} ${e.notes || ""}`.toLowerCase().includes(q);
+  const pool = WANT.filter(e => q ? hit(e) : VIEWS[wantView][1](e));  // a search looks through every view, hidden series included
+  const rows = pool.filter(e => used.every(([i, v]) => COLS[i].test(e, v)));
+  const filterRow = `<tr class="filters">${COLS.map((c, i) => {
+    const opts = c.options(pool), v = wantFilter[i] || "";
+    if (v && !opts.some(([k]) => k === v)) opts.push([v, STATUS[v] || v]);  // chosen in another view: keep it visible so it can be cleared
+    return `<td><select class="${v ? "on" : ""}" data-wfilter="${i}" aria-label="Filter ${c.h}"><option value="">${c.all}</option>${opts.map(([k, l]) => `<option value="${esc(k)}" ${k === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></td>`;
+  }).join("")}<td>${used.length ? `<button class="mini" data-w="clear-filters">Clear filters</button>` : ""}</td></tr>`;
+  const count = q || used.length ? `<p class="small muted" id="want-count">${rows.length} of ${pool.length} shown${q ? ". Searching all series, including done and not interested." : ""}</p>` : "";
+  return `${count}<datalist id="cats">${[...new Set(WANT.map(e => e.category).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("")}</datalist>
+  <div class="table-wrap tall"><table class="want"><thead><tr>${COLS.map(c => `<th>${c.h}</th>`).join("")}<th></th></tr>${filterRow}</thead><tbody>
+  ${rows.length ? "" : `<tr><td colspan="8"><div class="empty">Nothing matches.</div></td></tr>`}${rows.map(e => {
     const st = STAGE[e.stage], open = wantOpen.has(e.id), unmatched = e.kind === "series" && e.match_status === "unmatched";
-    return `<tr><td data-v="${e.desire}">${heat(e)}</td>
-      <td><button class="disclose" data-w="open" data-id="${e.id}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b>${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
+    return `<tr class="${e.hidden ? "ignored" : ""}"><td data-v="${e.desire}">${heat(e)}</td>
+      <td data-v="${esc(e.name)}"><button class="disclose" data-w="open" data-id="${e.id}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b>${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
         <div class="sub">${esc(e.author || "unknown author")}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<div class="small clamp">${esc(e.notes)}</div>` : ""}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
@@ -119,8 +158,9 @@ function wantTable() {
       <td data-v="${e.is_complete == null ? "" : +e.is_complete}"><select class="cell" data-wf="is_complete" data-id="${e.id}" aria-label="Series complete">
         <option value="" ${e.is_complete_overridden ? "" : "selected"}>${e.is_complete_overridden ? "Ask Hardcover" : e.is_complete == null ? "Unknown" : e.is_complete ? "Complete (auto)" : "Ongoing (auto)"}</option>
         <option value="true" ${e.is_complete_overridden && e.is_complete ? "selected" : ""}>Complete</option><option value="false" ${e.is_complete_overridden && !e.is_complete ? "selected" : ""}>Ongoing</option></select></td>
-      <td data-v="${e.status}"><select class="cell" data-wf="status" data-id="${e.id}" aria-label="Status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? "selected" : ""}>${v}</option>`).join("")}</select></td>
-      <td><span class="row-actions">${e.status !== "done" ? `<button class="mini" data-w="done" data-id="${e.id}">Done</button>` : ""}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>
+      <td data-v="${STATUS[e.status]}"><select class="cell" data-wf="status" data-id="${e.id}" aria-label="Status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? "selected" : ""}>${v}</option>`).join("")}</select></td>
+      <td><span class="row-actions">${isActive(e) ? `<button class="mini" data-w="done" data-id="${e.id}">Done</button>`
+        : `<button class="mini" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>
       ${open ? `<tr class="detail"><td></td><td colspan="7">${wantDetail(e, unmatched)}</td></tr>` : ""}`;
   }).join("")}</tbody></table></div>
   <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
@@ -135,10 +175,11 @@ function wantDetail(e, unmatched) {
       <input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></div>${link}`;
 }
 card({
-  tab: "next", span: 12, title: "What's next", sub: "Sorted by desire, then by how ready it is. Click a column to re-sort, or the arrow to see each book.",
-  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Filter by name, author, category, note" aria-label="Filter the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}</div><div id="want-table">${wantTable()}</div>`; },
+  tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort, use the menus under it to filter, or the arrow to see each book.",
+  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}</div><div id="want-table"></div>`; },
   after(el) {
-    $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; $("#want-table").innerHTML = wantTable(); });
+    $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; drawWant(); });
+    drawWant();
     if (WANT?.some(e => e.match_status === "pending") && RADAR?.meta?.job?.running && !syncTimer) pollSync();
   },
 });
@@ -153,7 +194,7 @@ card({
       { h: "Series", f: s => `<b>${esc(s.name)}</b><div class="sub">${esc(s.author)}</div>` },
       { h: "Downloaded", num: true, f: s => s.downloaded ? `${s.downloaded}<div class="sub">${hrs(s.hours)}</div>` : "—" },
       { h: "To-read shelf", num: true, f: s => s.to_read_shelf || "—" },
-      { h: "", f: s => `<button class="mini" data-w="suggest" data-i="${s.i}">Add</button>` },
+      { h: "", f: s => `<span class="row-actions"><button class="mini" data-w="suggest" data-i="${s.i}">Add</button><button class="mini" data-w="suggest-ignore" data-i="${s.i}">Not interested</button></span>` },
     ]);
   },
 });
@@ -207,7 +248,7 @@ async function wantAct(el) {
     await render();
   };
   try {
-    if (a === "open") { wantOpen.has(id) ? wantOpen.delete(id) : wantOpen.add(id); $("#want-table").innerHTML = wantTable(); return; }
+    if (a === "open") { wantOpen.has(id) ? wantOpen.delete(id) : wantOpen.add(id); drawWant(); return; }
     if (a === "pick") {
       const r = found[el.dataset.src][+el.dataset.i];
       el.disabled = true; el.textContent = "Adding…";
@@ -219,7 +260,29 @@ async function wantAct(el) {
       return await added({ name, author: $("#wa-a").value.trim(), kind: el.dataset.kind });
     }
     if (a === "suggest") { const s = SUGGEST[+el.dataset.i]; el.disabled = true; return await added({ name: s.name, author: s.author, desire: 3 }); }
-    if (a === "desire") await api("PATCH", `/api/want/${id}`, { desire: +el.dataset.n });
+    if (a === "desire") {  // shown at once, saved behind the scenes
+      const at = WANT.findIndex(e => e.id === id), old = WANT[at], desire = +el.dataset.n;
+      const hidden = desire < 2 && (old.status === "want" || old.status === "waiting");
+      WANT[at] = { ...old, desire, hidden }; refreshWantLocal();
+      if (hidden && !old.hidden) toast(`${old.name} is hidden. Find it under Not interested or by searching.`, 6000);
+      if (old.hidden && !hidden) toast(`${old.name} is back on your list.`);
+      try {
+        const e = await api("PATCH", `/api/want/${id}`, { desire });
+        if (old.hidden && !e.hidden && e.match_status === "pending") pollSync();
+      } catch (err) { WANT = null; await render(); throw err; }
+      return;
+    }
+    if (a === "clear-filters") { wantFilter = {}; return drawWant(); }
+    if (a === "restore") {
+      const e = await api("PATCH", `/api/want/${id}`, { status: "want", ...(el.dataset.desire !== "keep" && { desire: 3 }) });
+      toast(`${e.name} is back on your list.`); if (e.match_status === "pending") pollSync();
+      found = null; const box = $("#want-found"); if (box) box.innerHTML = "";
+    }
+    if (a === "suggest-ignore") {
+      const s = SUGGEST[+el.dataset.i]; el.disabled = true;
+      await api("POST", "/api/want", { name: s.name, author: s.author, desire: 1 });
+      toast(`${s.name} is hidden. It's under Not interested if you change your mind.`); SUGGEST = WANT = null; return await render();
+    }
     if (a === "done") await api("PATCH", `/api/want/${id}`, { status: "done" });
     if (a === "remove") {
       const e = WANT.find(x => x.id === id);
@@ -378,7 +441,7 @@ card({
 const ABS_VIEWS = { unread: ["Unread left", g => g.left > 0], started: ["Started", g => g.left > 0 && (g.read > 0 || g.listening > 0)], fresh: ["Not started", g => !g.read && !g.listening], read: ["All read", g => !g.left], all: ["Everything", () => true] };
 function absTable() {
   const q = absQ.toLowerCase(), hit = s => s.toLowerCase().includes(q);
-  const listed = new Set((WANT || []).flatMap(e => [e.name, e.hardcover_name]).filter(Boolean).map(s => s.toLowerCase()));
+  const listed = new Map((WANT || []).flatMap(e => [e.name, e.hardcover_name].filter(Boolean).map(s => [s.toLowerCase(), e])));
   const rows = ABS.series.map((g, i) => ({ ...g, i })).filter(g => inLib(g) && ABS_VIEWS[absView][1](g) && (hit(`${g.name} ${g.author}`) || g.books.some(b => hit(b.title))));
   if (!rows.length) return `<div class="empty">No series here.</div>`;
   return `<div class="table-wrap tall"><table><thead><tr><th>Series</th><th>Progress</th><th class="num">Left</th><th class="num">Hours left</th><th class="num">Downloaded</th><th class="num">Last played</th><th></th></tr></thead><tbody>
@@ -387,7 +450,7 @@ function absTable() {
         <td style="min-width:150px" data-v="${g.read / g.have}"><div class="meter thin"><div style="width:${g.read / g.have * 100}%"></div></div><span class="small muted">${g.read} of ${g.have} read${g.listening ? ` · ${g.listening} in progress` : ""}</span></td>
         <td class="num">${g.left}</td><td class="num" data-v="${g.hours_left}">${hrs(g.hours_left)}</td>
         <td class="num" data-v="${g.have}">${g.have}${g.released ? `<div class="sub">of ${g.released} released</div>` : ""}</td><td class="num">${when(g.last_played)}</td>
-        <td>${listed.has(g.name.toLowerCase()) ? `<span class="pill">on your list</span>` : g.left ? `<button class="mini" data-abs-add="${g.i}">Add to list</button>` : ""}</td></tr>
+        <td>${listed.has(g.name.toLowerCase()) ? `<span class="pill">${listed.get(g.name.toLowerCase()).hidden ? "not interested" : "on your list"}</span>` : g.left ? `<button class="mini" data-abs-add="${g.i}">Add to list</button>` : ""}</td></tr>
         ${open ? `<tr class="detail"><td colspan="7"><div class="vol-list">${g.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position) + (b.position_end > b.position ? `–${b.position_end}` : "")}</span> ${esc(b.title)} <span class="small muted">${hrs(b.hours)}</span>
           ${b.read ? pill(b.finished ? "finished" : "read on Goodreads", "s1") : b.progress > 0 ? pill(`${Math.round(b.progress * 100)}% listened`, "s2") : ""}</div>`).join("")}</div></td></tr>` : ""}`; }).join("")}
   </tbody></table></div>`;
