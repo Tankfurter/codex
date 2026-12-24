@@ -257,3 +257,8 @@ def test_listing_filters(tmp_path, monkeypatch):
     names = lambda q="": sorted(e["name"] for e in c.get(f"/api/want{q}").json())
     assert names() == ["A", "B"] and names("?hidden=only") == ["C"] and names("?hidden=yes") == ["A", "B", "C"]
     assert names("?complete=yes") == ["A"] and names("?complete=unknown") == ["B"] and names("?q=c&category=epic") == ["A", "B", "C"]
+
+
+def test_missing_books_are_numbered_when_only_a_count_is_known(conn):
+    want.add(conn, "Uncharted", "X", total_books=3)
+    assert entry(conn, "Uncharted")["missing"] == [{"position": n, "title": None} for n in (1, 2, 3)]

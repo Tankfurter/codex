@@ -60,6 +60,9 @@ curl -s localhost:8000/api/want -H 'Content-Type: application/json' \
 # Without an id it's matched in the background (check match_status a minute later)
 curl -s localhost:8000/api/want -H 'Content-Type: application/json' -d '{"name": "Cradle", "author": "Will Wight"}'
 
+# Every book still to download (title is null when only its number is known)
+curl -s localhost:8000/api/want | jq '.[] | select(.status != "done" and .status != "dropped" and (.missing | length) > 0) | {name, author, missing}'
+
 # Finished series I could start tonight; then hide one, and find hidden ones later
 curl -s 'localhost:8000/api/want?complete=yes&stage=ready' | jq '.[].name'
 curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"desire": 1}'

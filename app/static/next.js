@@ -125,6 +125,7 @@ function drawWant() {
   if (t && wantSort) sortTable(t, wantSort.col, wantSort.dir);
   if (t) $(".table-wrap", box).scrollTop = top;
   if (at != null) $(`[data-wfilter="${at}"]`, box)?.focus();
+  drawDownloads();  // hiding or finishing a series changes what to download
 }
 document.addEventListener("change", e => {
   const i = e.target.dataset?.wfilter;
@@ -176,11 +177,77 @@ function wantDetail(e, unmatched) {
 }
 card({
   tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort, use the menus under it to filter, or the arrow to see each book.",
-  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}</div><div id="want-table"></div>`; },
+  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}<button class="btn" data-w="to-downloads">Download checklist ↓</button></div><div id="want-table"></div>`; },
   after(el) {
     $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; drawWant(); });
     drawWant();
     if (WANT?.some(e => e.match_status === "pending") && RADAR?.meta?.job?.running && !syncTimer) pollSync();
+  },
+});
+
+// ------------------------------------------------------ download checklist ---
+let dlAuthor = "", dlAll = false;
+const dlGot = new Set(JSON.parse(localStorage.getItem("dl-got") || "[]"));  // ticked here, not on Audiobookshelf yet
+const dlKey = (e, m, i) => `${e.id}:${m.position ?? m.title ?? `x${i}`}`;
+const dlName = (e, m) => m.title || (m.position == null ? `${e.name}, one more book (number unknown)` : `${e.name} ${num(m.position)}`);
+const dlPool = () => WANT.filter(e => isActive(e) && (dlAll || e.missing.length));
+const dlRows = () => dlPool().filter(e => !dlAuthor || e.author === dlAuthor);
+function drawDownloads() {
+  const box = $("#dl-out");
+  if (!box) return;
+  if (dlAuthor && !dlPool().some(e => e.author === dlAuthor)) dlAuthor = "";
+  const rows = dlRows(), sum = f => rows.reduce((n, e) => n + f(e), 0);
+  const need = sum(e => e.missing.length), got = sum(e => e.missing.filter((m, i) => dlGot.has(dlKey(e, m, i))).length);
+  $("#dl-author").innerHTML = `<option value="">All authors</option>${uniq(dlPool(), e => e.author).map(([a]) => `<option ${a === dlAuthor ? "selected" : ""}>${esc(a)}</option>`).join("")}`;
+  $("#dl-sum").innerHTML = `<b>${need - got}</b> to download in ${sum(e => e.missing.some((m, i) => !dlGot.has(dlKey(e, m, i))) ? 1 : 0)} series${got ? `, ${got} ticked off` : ""}`;
+  box.innerHTML = !rows.length ? `<div class="empty">Everything on your list is downloaded.</div>` : rows.map(e => {
+    const chips = [...e.books.filter(b => b.released).map(b => [b.position, b.read ? "read" : b.downloaded ? "have" : "need", b.title]),
+      ...e.missing.filter(m => !m.title).map(m => [m.position, "need", dlName(e, m)])].sort((a, b) => (a[0] ?? 1e9) - (b[0] ?? 1e9));
+    const word = { read: "read", have: "downloaded", need: "not downloaded" };
+    return `<div class="dl"><div><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b> <span class="sub">${esc(e.author)}</span>
+        <div class="dl-chips">${chips.map(([n, c, t]) => `<span class="dl-chip ${c}" title="${esc(t)}: ${word[c]}">${n == null ? "?" : num(n)}</span>`).join("")}</div>
+        <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""}</div></div>
+      <div>${e.missing.length ? e.missing.map((m, i) => { const k = dlKey(e, m, i), on = dlGot.has(k);
+        return `<label class="${on ? "got" : ""}"><input type="checkbox" data-dl="${esc(k)}" ${on ? "checked" : ""}> ${m.title && m.position != null ? `<span class="muted">${num(m.position)}</span> ` : ""}${esc(dlName(e, m))}</label>`; }).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
+  }).join("");
+}
+card({
+  tab: "next", span: 12, title: "Download checklist", sub: "Every book still missing from Audiobookshelf, in the same order as your list. Books you've already read are left out.",
+  async html() {
+    await loadWant();
+    return `<div class="toolbar" id="downloads"><select id="dl-author" class="search slim" aria-label="Author"></select>
+        <label class="small"><input type="checkbox" id="dl-all" ${dlAll ? "checked" : ""}> Show fully downloaded series too</label>
+        <span class="small" id="dl-sum"></span><span class="spacer"></span>
+        <button class="btn" id="dl-copy">Copy list</button><button class="btn" id="dl-check">Check Audiobookshelf now</button></div>
+      <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>
+      <div id="dl-out" class="dl-list"></div>`;
+  },
+  after(el) {
+    drawDownloads();
+    el.addEventListener("change", e => {
+      const t = e.target;
+      if (t.id === "dl-author") dlAuthor = t.value;
+      else if (t.id === "dl-all") dlAll = t.checked;
+      else if (t.dataset.dl) {
+        dlGot[t.checked ? "add" : "delete"](t.dataset.dl);
+        const live = new Set(WANT.flatMap(w => w.missing.map((m, i) => dlKey(w, m, i))));  // forget ticks that have since arrived
+        localStorage.setItem("dl-got", JSON.stringify([...dlGot].filter(k => live.has(k))));
+      } else return;
+      const k = t.dataset.dl; drawDownloads();
+      if (k) $(`[data-dl="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+    });
+    $("#dl-copy", el)?.addEventListener("click", () => {
+      const text = dlRows().map(e => [e, e.missing.filter((m, i) => !dlGot.has(dlKey(e, m, i)))]).filter(([, ms]) => ms.length)
+        .map(([e, ms]) => `${e.name} (${e.author})\n${ms.map(m => `  ${m.title && m.position != null ? `${num(m.position)} ` : ""}${dlName(e, m)}`).join("\n")}`).join("\n\n");
+      const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select();
+      const ok = document.execCommand("copy"); t.remove();  // works on plain http too
+      toast(ok ? "List copied." : "Your browser blocked the copy.");
+    });
+    $("#dl-check", el)?.addEventListener("click", async e => {
+      e.target.disabled = true; e.target.textContent = "Checking…";
+      try { const r = await api("POST", "/api/abs/sync"); FINISH = null; toast(`Read ${fmt(r.items)} audiobooks.`); await absReload(); }
+      catch (err) { e.target.disabled = false; e.target.textContent = "Check Audiobookshelf now"; toast(err.message, 8000); }
+    });
   },
 });
 card({
@@ -272,6 +339,7 @@ async function wantAct(el) {
       } catch (err) { WANT = null; await render(); throw err; }
       return;
     }
+    if (a === "to-downloads") return $("#downloads").closest(".card").scrollIntoView({ behavior: "smooth" });
     if (a === "clear-filters") { wantFilter = {}; return drawWant(); }
     if (a === "restore") {
       const e = await api("PATCH", `/api/want/${id}`, { status: "want", ...(el.dataset.desire !== "keep" && { desire: 3 }) });

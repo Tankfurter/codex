@@ -194,6 +194,9 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
     total = len(out) if (rels or w["kind"] == "book") else max(w["total_books"] or 0, len(out)) or None
     n_left = None if total is None else total - read
     missing = [{"position": b["position"], "title": b["title"]} for b in left if not b["downloaded"]]
+    if total and total > len(out):  # not on Hardcover: only your count is known, so name the gaps by number where that's certain
+        gaps = [n for n in range(1, total + 1) if n not in {b["position"] for b in out}]
+        missing += [{"position": n, "title": None} for n in (gaps if len(gaps) == total - len(out) else [None] * (total - len(out)))]
     ready = sum(b["downloaded"] for b in left)
     nxt = left[0] if left else None
     if total is None:
