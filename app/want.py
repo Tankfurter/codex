@@ -12,13 +12,13 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import date
+from difflib import SequenceMatcher
 
 from . import abs as abs_, series
 from .db import utc_now
 from .goodreads import normalize_key, series_key, ws
 
-STATUSES = ("want", "reading", "done", "dropped")
-EDITABLE = ("name", "author", "category", "desire", "status", "notes", "total_books", "is_complete")
+EDITABLE = ("name", "author", "category", "desire", "status", "notes", "tags", "total_books", "is_complete")
 
 
 class Duplicate(ValueError):
@@ -42,10 +42,19 @@ def find_tracked(conn, name: str, author: str, hc_id: int | None = None) -> sqli
     key = abs_.series_key(name)
     same = [t for t in conn.execute("SELECT * FROM tracked_series") if key in (abs_.series_key(t["name"]), abs_.series_key(t["hardcover_name"] or ""))
             and (not author or series._author_matches(author, t["author"]) or series._author_matches(author, t["hardcover_author"] or ""))]
+    same = same or [t for t in conn.execute("SELECT * FROM tracked_series") if _misspelt(key, abs_.series_key(t["name"]))
+                    and (not author or series._author_matches(author, t["author"]))]
     return same[0] if len({t["hardcover_series_id"] or -t["id"] for t in same}) == 1 else None
 
 
-def add(conn, name: str, author: str = "", kind: str = "series", category=None, desire: int = 3, status: str = "want", notes=None,
+def _misspelt(a: str, b: str) -> bool:
+    """'copper apocolpyse' ~ 'copper apocalypse': same number of words, each one close. Never '… 2' or '… uk edition'."""
+    x, y = a.split(), b.split()
+    return len(a) >= 8 and len(x) == len(y) and SequenceMatcher(None, a, b).ratio() >= .85 and all(
+        p == q or (not p.isdigit() and not q.isdigit() and SequenceMatcher(None, p, q).ratio() >= .7) for p, q in zip(x, y))
+
+
+def add(conn, name: str, author: str = "", kind: str = "series", category=None, desire: int = 3, status: str = "want", notes=None, tags=None,
         total_books=None, is_complete=None, hardcover_series_id: int | None = None, hc_data: dict | None = None) -> int:
     """Add an entry. hc_data is the already-fetched Hardcover series (the caller does the network part outside the DB lock).
 
@@ -74,9 +83,9 @@ def add(conn, name: str, author: str = "", kind: str = "series", category=None, 
         sid = conn.execute("INSERT INTO tracked_series (name, author, normalized_key, source) VALUES (?, ?, ?, 'want')",
                            (name, author, skey)).lastrowid
     now = utc_now()
-    wid = conn.execute("""INSERT INTO want_list (kind, name, author, normalized_key, category, desire, status, notes, total_books,
-                            is_complete, series_id, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                       (kind, name, author, key, category or None, max(1, min(5, desire)), status, notes or None, total_books,
+    wid = conn.execute("""INSERT INTO want_list (kind, name, author, normalized_key, category, desire, status, notes, tags, total_books,
+                            is_complete, series_id, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (kind, name, author, key, category or None, max(1, min(5, desire)), status, notes or None, tags or None, total_books,
                         is_complete, sid, now, now)).lastrowid
     if hc_data and sid is not None:
         series.link_series_data(conn, sid, hc_data)
@@ -152,8 +161,13 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
         names = []
     else:
         books = [{"position": r["position"], "title": r["title"], "slug": r["slug"], "release_date": r["release_date"] or r["release_year"],
-                  "released": _released(r, today)} for r in rels]
+                  "released": _released(r, today), "undated": not r["release_date"] and not r["release_year"]} for r in rels]
     hits, extra = shelf.match_books(books, names, authors)
+    # Hardcover often lacks dates for small-press books: go by your own count, what's downloaded, and later volumes
+    out_to = max([b["position"] for i, b in enumerate(books) if b["position"] is not None and (b["released"] or i in hits)] + [w["total_books"] or 0])
+    for i, b in enumerate(books):
+        b["released"] = b["released"] or i in hits or bool(b.pop("undated", False) and b["position"] is not None and b["position"] <= out_to)
+        b.pop("undated", None)
     if not books:  # nothing from Hardcover (yet): fall back to what's on Audiobookshelf
         for it, lo, hi in sorted(shelf.series_items(names, authors), key=lambda x: (x[1] is None, x[1] or 0)):
             if lo is None or not any(b["position"] == lo for b in books):
@@ -190,7 +204,7 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
     complete = w["is_complete"] if w["is_complete"] is not None else w["is_completed"]
     score = w["desire"] * 10 + {"ready": 9, "partial": 5}.get(stage, 0) + (4 if read else 0) + (2 if complete else 0)
     return {"id": w["id"], "kind": w["kind"], "name": w["name"], "author": w["author"] or w["hardcover_author"] or "", "category": w["category"],
-            "desire": w["desire"], "status": w["status"], "notes": w["notes"], "added_at": w["added_at"], "finished_at": w["finished_at"],
+            "desire": w["desire"], "status": w["status"], "notes": w["notes"], "tags": w["tags"], "added_at": w["added_at"], "finished_at": w["finished_at"],
             "is_complete": None if complete is None else bool(complete), "is_complete_overridden": w["is_complete"] is not None,
             "total_books": total, "manual_total": w["total_books"], "announced": len(books) - len(out), "read": read, "left": n_left, "downloaded": have,
             "ready": ready, "hours_ready": round(sum((b["hours"] or 0) * (1 - b["progress"]) for b in left if b["downloaded"]), 1),
@@ -260,10 +274,12 @@ HEADERS = {
     "author": ("author", "authors", "writer"),
     "category": ("category", "catagory", "genre", "type"),
     "total_books": ("books", "of books", "number of books", "num books", "book count", "total books", "no of books", "count", "total"),
-    "is_complete": ("complete", "completed", "series complete", "is complete", "finished", "complete or not", "series completed", "series status"),
+    "is_complete": ("complete", "completed", "series complete", "is complete", "is it complete", "finished", "complete or not", "series completed", "series status"),
     "desire": ("desire", "priority", "interest", "want", "rank", "desire to read", "score", "rating"),
     "status": ("status", "my status", "read status"),
-    "notes": ("notes", "note", "comments", "comment"),
+    "notes": ("notes", "note", "comments", "comment", "details", "description"),
+    "tags": ("relationship types", "types of relationships", "types of relationships and content",
+             "types of relationshps and content", "relationships", "tags"),
 }
 YES = {"y", "yes", "true", "x", "1", "complete", "completed", "finished", "done", "✓", "✔", "✅"}
 NO = {"n", "no", "false", "0", "ongoing", "incomplete", "in progress", "not complete", "unfinished"}
@@ -285,26 +301,42 @@ def parse_sheet(text: str) -> dict:
             ignored.append(h.strip())
     if "name" not in cols:
         raise ValueError(f"The first row needs a Series (or Name / Title) column. Found: {', '.join(c for c in grid[0] if c.strip())}")
-    rows = []
+    rows, index = [], {}
     for r in grid[1:]:
         get = lambda f: ws(r[cols[f]]) if f in cols and cols[f] < len(r) else ""
         if not get("name"):
             continue
         num = lambda s: float(m.group()) if (m := re.search(r"\d+(?:\.\d+)?", s)) else None
-        row = {"name": get("name"), "author": get("author"), "category": get("category") or None, "notes": get("notes") or None}
+        row = {"name": get("name"), "author": get("author"), "category": get("category") or None, "notes": get("notes") or None, "tags": get("tags") or None}
         if n := num(get("total_books")):
             row["total_books"] = int(n)
         done = get("is_complete").lower()
         st = get("status").lower()
-        if not done and st in YES | NO - {"0", "1"} and st not in ("done", "finished"):
+        if "is_complete" not in cols and st in YES | NO - {"0", "1"} and st not in ("done", "finished"):
             done = st  # a "Status" column that is about the series, not about you
         if done in YES:
-            row["is_complete"] = 1  # a "no" isn't stored: it would go stale and hide Hardcover's answer
+            row["is_complete"] = 1
+        elif done in NO:
+            row["is_complete"] = 0
         row["status"] = {"reading": "reading", "in progress": "reading", "read": "done", "done": "done", "finished": "done",
-                         "dropped": "dropped", "dnf": "dropped"}.get(st, "want")
+                         "complete": "done" if done != st else "want", "dropped": "dropped", "dnf": "dropped"}.get(
+                             st, "waiting" if st.startswith("waiting") else "want")
+        # free-form remarks ("First one is on audible") are worth keeping; download states come live from Audiobookshelf
+        if row["status"] == "want" and st and st != done and not re.match(r"want|staged|downloaded|to read|not started", st):
+            row["notes"] = f"{row['notes'] or ''} ({get('status')})".strip()
         d = get("desire").lower()
+        if d in ("complete", "completed", "done"):  # one column too far to the right
+            row["status"] = "done"
         n = num(d)
         row["desire"] = {"high": 5, "medium": 3, "med": 3, "low": 1}.get(d) or (max(1, min(5, round(n / 2 if n > 5 else n))) if n else 3)
+        key = series_key(row["name"], row["author"])
+        if key in index:  # listed twice: keep the first, fill its gaps from the second
+            first = index[key]
+            for k, v in row.items():
+                if first.get(k) in (None, "") or (k == "status" and first[k] == "want") or (k == "desire" and first[k] == 3):
+                    first[k] = v
+            continue
+        index[key] = row
         rows.append(row)
     return {"rows": rows, "mapped": {f: grid[0][i].strip() for f, i in cols.items()}, "ignored": ignored}
 

@@ -160,8 +160,9 @@ CREATE TABLE IF NOT EXISTS want_list (
     normalized_key TEXT UNIQUE NOT NULL,
     category       TEXT,
     desire         INTEGER NOT NULL DEFAULT 3,         -- 1..5
-    status         TEXT NOT NULL DEFAULT 'want',       -- want | reading | done | dropped
+    status         TEXT NOT NULL DEFAULT 'want',       -- want | reading | waiting | done | dropped
     notes          TEXT,
+    tags           TEXT,                               -- relationship types etc., free text
     total_books    INTEGER,                            -- typed by you; used when Hardcover has no book list
     is_complete    INTEGER,                            -- your override; NULL = whatever Hardcover says
     series_id      INTEGER REFERENCES tracked_series(id) ON DELETE SET NULL,
@@ -186,7 +187,8 @@ CREATE TABLE IF NOT EXISTS abs_items (
     position     REAL NOT NULL DEFAULT 0,              -- seconds
     is_finished  INTEGER NOT NULL DEFAULT 0,
     last_played  INTEGER,
-    finished_at  INTEGER
+    finished_at  INTEGER,
+    started_at   INTEGER
 );
 
 -- What "mark as finished" changed on Audiobookshelf, so it can be undone.
@@ -200,6 +202,18 @@ CREATE TABLE IF NOT EXISTS abs_finish_log (
     last_played INTEGER,
     applied_at  TEXT NOT NULL,
     undone      INTEGER NOT NULL DEFAULT 0
+);
+
+-- Finished audiobooks you've dealt with on Goodreads (or don't want there); hides them from the to-do list.
+CREATE TABLE IF NOT EXISTS goodreads_handled (
+    item_id TEXT PRIMARY KEY,
+    at      TEXT NOT NULL
+);
+
+-- Google Sheet sync: each row as both sides last agreed on it, so we can tell who changed what.
+CREATE TABLE IF NOT EXISTS sheet_rows (
+    want_id INTEGER PRIMARY KEY,
+    row     TEXT NOT NULL                              -- JSON {column: text}
 );
 """
 
@@ -239,6 +253,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     have = {r["name"] for r in conn.execute("PRAGMA table_info(tracked_series)")}
     if "source" not in have:  # library = you've read it; want = only on the what's-next list
         conn.execute("ALTER TABLE tracked_series ADD COLUMN source TEXT NOT NULL DEFAULT 'library'")
+    for table, col, typ in (("want_list", "tags", "TEXT"), ("abs_items", "started_at", "INTEGER")):
+        if col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     conn.execute("CREATE INDEX IF NOT EXISTS books_series ON books(series_id)")
     conn.commit()
     return conn

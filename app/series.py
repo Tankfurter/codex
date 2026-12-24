@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from datetime import date, timedelta
 from typing import Any, Callable
 
@@ -38,6 +39,8 @@ def _author_matches(a: str, b: str) -> bool:
         return False
     if a1.split()[-1] == a2.split()[-1] and len(a1.split()[-1]) >= 3:
         return True
+    if SequenceMatcher(None, a1, a2).ratio() >= .8:  # Sclazi / Scalzi, Whiteknight / Knight
+        return True
     return len(t1 & t2) >= min(2, len(t1))
 
 
@@ -55,7 +58,10 @@ def _score_series(gr_name: str, gr_author: str, doc: dict) -> float:
     if n1 == n2:
         score = 100.0
     elif n1 in n2 or n2 in n1:
-        score = 65.0
+        # one shared word proves little ("Harvest" is not "Harvest Road") unless it stands alone: "Lighthouse (Evan Cole)"
+        parts = {strip_article(normalize_key(p)) for name in (gr_name, hc_name) for p in re.split(r"[:()]", name)[:2]}
+        short, long_ = sorted((n1, n2), key=len)
+        score = 65.0 if " " in short or (short in parts and re.search(r"[:(]", gr_name + hc_name)) else 25.0
     else:
         w1, w2 = set(n1.split()), set(n2.split())
         overlap = len(w1 & w2) / max(len(w1 | w2), 1)
@@ -115,15 +121,44 @@ def _find_series(client: HardcoverClient, conn, row) -> dict | None:
     return best if best_score >= 80 else None
 
 
+def _match_in_batches(client: HardcoverClient, rows, report: Progress) -> tuple[dict[int, dict], set[int]]:
+    """Match many series with five searches per API call: name + author first, then name alone for what's left.
+    Returns (confident hits, ids that were searched without one)."""
+    hits, misses, best = {}, set(), {}
+    for queries, threshold in ((lambda r: f"{r['name']} {r['author']}", 95.0), (lambda r: r["name"], 80.0)):
+        todo = [r for r in rows if r["id"] not in hits]
+        for start in range(0, len(todo), 5):
+            chunk = todo[start:start + 5]
+            report(f"Matching series {len(hits)}/{len(rows)}")
+            try:
+                results = client.search_series_many([queries(r) for r in chunk])
+            except Exception as e:  # noqa: BLE001 - these fall back to one at a time
+                report(f"Batch search failed: {e}")
+                continue
+            for r, docs in zip(chunk, results):
+                for d in docs:
+                    if d.get("id") and (sc := _score_series(r["name"], r["author"], d)) > best.get(r["id"], (0, None))[0]:
+                        best[r["id"]] = (sc, d)
+                if best.get(r["id"], (0, None))[0] >= threshold:
+                    hits[r["id"]] = best[r["id"]][1]
+                elif threshold == 80.0:
+                    misses.add(r["id"])
+    return hits, misses
+
+
 def match_series(conn, client: HardcoverClient, retry_unmatched=False, report: Progress = print) -> tuple[int, int]:
     statuses = ("pending", "unmatched") if retry_unmatched else ("pending",)
     rows = conn.execute(f"SELECT * FROM tracked_series WHERE muted = 0 AND match_status IN ({','.join('?' * len(statuses))}) "
                         "ORDER BY id", statuses).fetchall()
     matched = unmatched = 0
+    known, misses = _match_in_batches(client, rows, report) if len(rows) > 1 else ({}, set())
+    has_books = {r[0] for r in conn.execute("SELECT DISTINCT series_id FROM books WHERE removed = 0 AND series_id IS NOT NULL")}
     for i, row in enumerate(rows, 1):
         report(f"Matching series {i}/{len(rows)}: {row['name']}")
         try:
-            hit = _find_series(client, conn, row)
+            hit = known.get(row["id"])
+            if not hit and (row["id"] not in misses or row["id"] in has_books):  # one of your books may lead to the series
+                hit = _find_series(client, conn, row)
         except Exception as e:  # noqa: BLE001 - one bad series shouldn't stop the sync
             report(f"Error matching {row['name']}: {e}")
             continue
@@ -217,6 +252,9 @@ def _store_series(conn, sdata: dict, local_ids: list[int]) -> int:
     for sid in local_ids:
         if category:
             conn.execute("UPDATE want_list SET category = ? WHERE series_id = ? AND category IS NULL", (category, sid))
+        if completed:  # Hardcover now says it's finished: a "not complete" you noted earlier is out of date
+            conn.execute("""UPDATE want_list SET is_complete = NULL WHERE series_id = ? AND is_complete = 0
+                            AND EXISTS (SELECT 1 FROM tracked_series t WHERE t.id = ? AND COALESCE(t.is_completed, 0) = 0)""", (sid, sid))
         conn.execute("""UPDATE tracked_series SET hardcover_name = COALESCE(?, hardcover_name),
                         hardcover_slug = COALESCE(?, hardcover_slug),
                         hardcover_author = CASE WHEN ? != '' THEN ? ELSE hardcover_author END,

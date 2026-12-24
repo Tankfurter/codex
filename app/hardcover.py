@@ -174,6 +174,16 @@ class HardcoverClient:
     def search_series(self, text: str, per_page: int = 8) -> list[dict]:
         return self._search(text, "Series", per_page)
 
+    def search_series_many(self, texts: list[str], per_page: int = 6) -> list[list[dict]]:
+        """Several series searches in ONE API call (GraphQL aliases). Results in the same order."""
+        if not texts:
+            return []
+        n = range(len(texts))
+        q = (f"query({', '.join(f'$q{i}: String!' for i in n)}) {{ "
+             + " ".join(f's{i}: search(query: $q{i}, query_type: "Series", per_page: {per_page}, page: 1) {{ results }}' for i in n) + " }")
+        data = self.query(q, {f"q{i}": " ".join(t.split()) for i, t in enumerate(texts)}, ttl=14 * DAY)
+        return [[h.get("document") or {} for h in ((data.get(f"s{i}") or {}).get("results") or {}).get("hits") or []] for i in n]
+
     def search_books(self, text: str, per_page: int = 5) -> list[dict]:
         return self._search(text, "Book", per_page)
 

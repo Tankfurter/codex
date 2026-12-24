@@ -1252,7 +1252,7 @@ async function load() {
   const [s, r] = await Promise.all([fetch("/api/stats").then(x => x.json()), fetch(`/api/radar${showExtras ? "?extras=1" : ""}`).then(x => x.json()).catch(() => null)]);
   S = s; RADAR = r;
   IMPORTS = null; BOOKS = null; DATES = null;
-  WANT = SUGGEST = ABS = ABS_STATUS = null;  // next.js
+  WANT = SUGGEST = ABS = ABS_STATUS = GAPS = null;  // next.js
   DISCOVER = RADAR?.meta?.has_token ? await fetch("/api/discover").then(x => x.json()).catch(() => null) : null;
   if (RADAR?.meta?.job?.running && !syncTimer) pollSync();
   const li = S.last_import;

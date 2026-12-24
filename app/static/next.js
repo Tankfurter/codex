@@ -5,6 +5,7 @@ TABS.splice(1, 0, ["next", "What's next"], ["audio", "Audiobooks"]);
 
 let WANT = null, SUGGEST = null, ABS = null, ABS_STATUS = null, FINISH = null;  // fetched on demand, cleared by load()
 let wantView = "active", wantQ = "", wantOpen = new Set(), found = null, sheetPreview = null;
+let SHEET = null, sheetSetup = false, sheetResult = null, GAPS = null, gapsAll = false;
 let absQ = "", absView = "unread", absOpen = new Set(), finishPct = 85;
 let absLib = localStorage.getItem("absLib") || "";
 
@@ -22,10 +23,10 @@ const STAGE = {
   needed: ["need to download", "s2", "The next book isn't on Audiobookshelf"], caught_up: ["nothing left to read", "s7", "You've read everything that's out"],
   unknown: ["looking up…", "s4", "No book list from Hardcover yet"],
 };
-const STATUS = { want: "Want to read", reading: "Reading", done: "Done", dropped: "Dropped" };
-const isActive = e => e.status === "want" || e.status === "reading";
+const STATUS = { want: "Want to read", reading: "Reading", waiting: "Waiting for release", done: "Done", dropped: "Dropped" };
+const isActive = e => e.status !== "done" && e.status !== "dropped";
 const VIEWS = {
-  active: ["On the list", isActive, "want to read or reading"],
+  active: ["On the list", isActive, "everything not done or dropped"],
   ready: ["Ready to start", e => isActive(e) && (e.stage === "ready" || e.stage === "partial"), "next book is downloaded"],
   needed: ["Need downloads", e => isActive(e) && e.missing.length > 0, "missing one or more books"],
   finished: ["Done & dropped", e => !isActive(e), "kept for reference"],
@@ -103,7 +104,7 @@ function bookMeter(e) {
 }
 function wantTable() {
   const q = wantQ.toLowerCase();
-  const rows = WANT.filter(VIEWS[wantView][1]).filter(e => `${e.name} ${e.author} ${e.category || ""} ${e.notes || ""}`.toLowerCase().includes(q));
+  const rows = WANT.filter(VIEWS[wantView][1]).filter(e => `${e.name} ${e.author} ${e.category || ""} ${e.tags || ""} ${e.notes || ""}`.toLowerCase().includes(q));
   if (!rows.length) return `<div class="empty">${WANT.length ? "Nothing matches this view." : "Your list is empty. Add a series above, pick from the suggestions, or paste your spreadsheet below."}</div>`;
   return `<datalist id="cats">${[...new Set(WANT.map(e => e.category).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("")}</datalist>
   <div class="table-wrap tall"><table class="want"><thead><tr><th>Desire</th><th>Series</th><th>Category</th><th>Books</th><th>Audiobooks</th><th>Series complete</th><th>Status</th><th></th></tr></thead><tbody>
@@ -111,7 +112,7 @@ function wantTable() {
     const st = STAGE[e.stage], open = wantOpen.has(e.id), unmatched = e.kind === "series" && e.match_status === "unmatched";
     return `<tr><td data-v="${e.desire}">${heat(e)}</td>
       <td><button class="disclose" data-w="open" data-id="${e.id}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b>${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
-        <div class="sub">${esc(e.author || "unknown author")}</div>${e.notes ? `<div class="small">${esc(e.notes)}</div>` : ""}</td>
+        <div class="sub">${esc(e.author || "unknown author")}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<div class="small clamp">${esc(e.notes)}</div>` : ""}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
       <td data-v="${e.ready}">${unmatched ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
@@ -130,11 +131,12 @@ function wantDetail(e, unmatched) {
   return `${e.books.length ? `<div class="vol-list">${e.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position)}</span> ${hcBook(b.slug, esc(b.title))}
       ${b.read ? pill("read", "s1") : !b.released ? pill(`out ${esc(b.release_date || "TBA")}`, "s4") : b.downloaded ? pill(b.progress > 0 ? `${Math.round(b.progress * 100)}% listened` : "downloaded", "s3") : pill("not downloaded")}</div>`).join("")}</div>` : `<p class="small muted">No books known yet.</p>`}
     ${e.unmatched_files.length ? `<p class="small muted">Also on Audiobookshelf, not matched to a numbered book: ${e.unmatched_files.map(esc).join(", ")}</p>` : ""}
-    <div class="toolbar"><input class="search" value="${esc(e.notes || "")}" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}"></div>${link}`;
+    <div class="toolbar"><input class="search" value="${esc(e.notes || "")}" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}">
+      <input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></div>${link}`;
 }
 card({
   tab: "next", span: 12, title: "What's next", sub: "Sorted by desire, then by how ready it is. Click a column to re-sort, or the arrow to see each book.",
-  async html() { await loadWant(); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Filter by name, author, category, note" aria-label="Filter the list" value="${esc(wantQ)}"></div><div id="want-table">${wantTable()}</div>`; },
+  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Filter by name, author, category, note" aria-label="Filter the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}</div><div id="want-table">${wantTable()}</div>`; },
   after(el) {
     $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; $("#want-table").innerHTML = wantTable(); });
     if (WANT?.some(e => e.match_status === "pending") && RADAR?.meta?.job?.running && !syncTimer) pollSync();
@@ -156,11 +158,43 @@ card({
   },
 });
 card({
-  tab: "next", span: 5, title: "Bring in your spreadsheet", sub: "Copy the cells from Google Sheets, header row included, and paste them here. CSV works too.",
-  html: () => `<textarea id="sheet" class="search" rows="6" style="max-width:none" aria-label="Spreadsheet cells" placeholder="Series	Author	Books	Category	Complete"></textarea>
-    <div class="toolbar" style="margin-top:8px"><button class="btn" data-w="sheet-preview">Check it</button><span id="sheet-go"></span></div><div id="sheet-out" class="small"></div>
-    <p class="small muted">Understands columns for series, author, number of books, category, complete, desire or priority, status and notes. Downloaded counts aren't imported, because they come live from Audiobookshelf.</p>`,
+  tab: "next", span: 5, title: "Google Sheet", sub: "Keeps this list and the “What's next” tab of your sheet the same, whichever one you edit",
+  async html() {
+    SHEET ??= await api("GET", "/api/sheet/status");
+    const paste = `<details style="margin-top:12px"><summary class="small muted">Paste rows from any spreadsheet instead</summary>
+      <textarea id="sheet" class="search" rows="5" style="max-width:none;margin-top:8px" aria-label="Spreadsheet cells" placeholder="Series	Author	Books	Category	Complete"></textarea>
+      <div class="toolbar" style="margin-top:8px"><button class="btn" data-w="sheet-preview">Check it</button><span id="sheet-go"></span></div><div id="sheet-out" class="small"></div></details>`;
+    if (SHEET.connected && !sheetSetup) return `<div class="toolbar"><button class="btn primary" data-w="sheet-sync">Sync with sheet</button>
+        <span class="small muted">${SHEET.last_sync ? `last synced ${SHEET.last_sync.replace("T", " ").slice(0, 16)} UTC` : "never synced"}</span></div>
+      <div id="sync-out" class="small">${sheetResult ? syncReport(sheetResult) : `<p class="muted">If the same cell changed in both places, the sheet wins and you'll see it listed here. Grey columns in the sheet are filled in by this app.</p>`}</div>
+      <button class="mini" data-w="sheet-setup">Connection settings</button>${paste}`;
+    return `<ol class="small" style="padding-left:18px;margin:0">
+        <li>In your sheet, open <b>Extensions → Apps Script</b> and delete what's in the editor.</li>
+        <li><button class="mini" data-w="script-copy">Copy the script</button> and paste it there, then save.</li>
+        <li>Choose <b>Deploy → New deployment → Web app</b>. Set <b>Execute as</b> to <b>Me</b> and <b>Who has access</b> to <b>Anyone</b>, then deploy and allow access.</li>
+        <li>Paste the web app URL here:</li></ol>
+      <textarea id="gs-src" class="search" rows="4" readonly hidden style="max-width:none" aria-label="Apps Script"></textarea>
+      <div class="toolbar" style="margin-top:8px"><input class="search" id="gs-url" placeholder="https://script.google.com/macros/s/…/exec" aria-label="Web app URL"><button class="btn primary" data-w="sheet-connect">Connect</button>
+      ${SHEET.connected ? `<button class="btn" data-w="sheet-setup">Cancel</button>` : ""}</div>${paste}`;
+  },
 });
+function syncReport(r) {
+  const list = (title, rows, f = esc) => rows.length ? `<p><b>${title}</b><br>${rows.slice(0, 12).map(f).join("<br>")}${rows.length > 12 ? `<br>and ${rows.length - 12} more` : ""}</p>` : "";
+  return `<p>${esc(r.summary[0].toUpperCase() + r.summary.slice(1))}.</p>
+    ${list("Changed in both places, sheet kept", r.clashes, c => `${esc(c.name)}, ${esc(c.column)}: “${esc(c.sheet)}” replaced “${esc(c.app)}”`)}
+    ${list("Couldn't use", r.problems)}${list("Added from the sheet", r.added_here)}${list("Removed here", r.removed_here)}
+    ${list("Changed from the sheet", r.changed_here, c => `${esc(c.name)}, ${esc(c.column)}: ${esc(c.to || "blank")}`)}${list("Removed from the sheet", r.removed_from_sheet)}`;
+}
+async function sheetSync(missing = "ask") {
+  const r = await fetch("/api/sheet/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ missing }) });
+  const j = await r.json();
+  if (r.status === 409 && j.detail?.missing) {
+    if (confirm(`${j.detail.message}\n\nPut these rows back in the sheet?\n${j.detail.missing.slice(0, 10).join(", ")}${j.detail.missing.length > 10 ? "…" : ""}`)) return sheetSync("restore");
+    return null;
+  }
+  if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : r.statusText);
+  return j;
+}
 
 async function wantAct(el) {
   const a = el.dataset.w, id = +el.dataset.id;
@@ -192,6 +226,24 @@ async function wantAct(el) {
       if (!confirm(`Remove ${e.name} from your list?`)) return;
       await api("DELETE", `/api/want/${id}`); SUGGEST = null;
     }
+    if (a === "sheet-setup") { sheetSetup = !sheetSetup; return await render(); }
+    if (a === "script-copy") {
+      const t = $("#gs-src"); t.value = await (await fetch("/api/sheet/script")).text(); t.hidden = false; t.select();
+      const ok = document.execCommand("copy");  // works on plain http too
+      return toast(ok ? "Script copied." : "Press Ctrl+C to copy the selected script.");
+    }
+    if (a === "sheet-connect") {
+      el.disabled = true; el.textContent = "Checking…";
+      try { await api("POST", "/api/sheet/connect", { url: $("#gs-url").value.trim() }); } catch (e) { el.disabled = false; el.textContent = "Connect"; throw e; }
+      SHEET = null; sheetSetup = false; toast("Connected. Press Sync with sheet to fill the new tab."); return await render();
+    }
+    if (a === "sheet-sync") {
+      el.disabled = true; el.textContent = "Syncing…";
+      try { const r = await sheetSync(); if (!r) return; sheetResult = r; toast(`Sheet: ${r.summary}. Details are in the Google Sheet box below.`, 8000); } finally { el.disabled = false; el.textContent = "Sync with sheet"; }
+      WANT = SUGGEST = SHEET = null;
+      if (sheetResult?.sync_started) pollSync();
+      return await render();
+    }
     if (a === "sheet-preview") {
       const r = await api("POST", "/api/want/import", { text: $("#sheet").value, dry_run: true });
       sheetPreview = $("#sheet").value;
@@ -208,7 +260,7 @@ async function wantAct(el) {
       return await render();
     }
     await refreshWant();
-  } catch (e) { toast(e.message, 8000); if (el.disabled) { el.disabled = false; el.textContent = "Add"; } }
+  } catch (e) { toast(e.message, 8000); if (el.disabled) { el.disabled = false; if (el.textContent === "Adding…") el.textContent = "Add"; } }
 }
 document.addEventListener("click", e => { const b = e.target.closest("[data-w]"); if (b) wantAct(b); });
 document.addEventListener("change", async e => {
@@ -227,7 +279,7 @@ async function loadAbs() {
 }
 const inLib = x => { const l = ABS.libraries.find(l => l.id === absLib); return !l || x.library === l.name; };
 const when = ms => ms ? new Date(ms).toISOString().slice(0, 10) : "—";
-async function absReload() { ABS = ABS_STATUS = WANT = SUGGEST = null; await render(); }
+async function absReload() { ABS = ABS_STATUS = WANT = SUGGEST = GAPS = null; await render(); }
 
 card({
   tab: "audio", span: 12, plain: true,
@@ -294,6 +346,31 @@ card({
       if (!confirm("Put those books back to in progress, at the positions they had?")) return;
       try { const r = await api("POST", "/api/abs/finish/undo", { batch: e.target.dataset.batch }); toast(`Restored ${r.restored} books.`); } catch (err) { toast(err.message, 8000); }
       FINISH = null; await absReload();
+    });
+  },
+});
+
+card({
+  tab: "audio", span: 12, title: "Mark these read on Goodreads", sub: "Finished on Audiobookshelf, but not read in your latest Goodreads export. They also drop off by themselves after your next import.",
+  async html() {
+    GAPS ??= await api("GET", "/api/goodreads/missing?include_handled=true");
+    const rows = GAPS.filter(b => gapsAll || !b.handled), hidden = GAPS.filter(b => b.handled).length;
+    const more = hidden ? `<div class="toolbar"><button class="mini" id="gaps-all">${gapsAll ? "Hide" : "Show"} ${hidden} already done</button></div>` : "";
+    if (!rows.length) return `<div class="empty">Goodreads has everything you've finished.</div>${more}`;
+    return listTable(rows, [
+      { h: "Book", f: b => `<a href="${esc(b.goodreads_url)}" target="_blank" rel="noopener">${esc(b.title)}</a><div class="sub">${esc(b.author)}${b.goodreads_shelf ? ` · on your ${esc(b.goodreads_shelf)} shelf` : ""}</div>` },
+      { h: "Started", num: true, f: b => b.started || "—" },
+      { h: "Finished", num: true, f: b => b.date_reliable ? `<b>${b.finished}</b>` : `<span class="muted" title="Many books were marked finished on this day">~${b.finished || "unknown"}</span><div class="sub">bulk-marked, not a real date</div>` },
+      { h: "", f: b => `<button class="mini" data-gap="${esc(b.item_id)}" data-on="${b.handled ? "" : "1"}">${b.handled ? "Put back" : "Done"}</button>` },
+    ]) + more;
+  },
+  after(el) {
+    el.addEventListener("click", async e => {
+      if (e.target.id === "gaps-all") { gapsAll = !gapsAll; return render(); }
+      const b = e.target.closest("[data-gap]");
+      if (!b) return;
+      try { await api("POST", `/api/goodreads/missing/${encodeURIComponent(b.dataset.gap)}/handled`, { on: !!b.dataset.on }); } catch (err) { return toast(err.message, 8000); }
+      GAPS = null; render();
     });
   },
 });

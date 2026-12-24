@@ -10,9 +10,11 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import datetime
 from functools import lru_cache
 
 from . import hardcover
@@ -110,7 +112,7 @@ def _progress_cols(p: dict | None) -> tuple:
     p = p or {}
     fin = bool(p.get("isFinished"))
     return (1.0 if fin else float(p.get("progress") or 0), float(p.get("currentTime") or 0), int(fin),
-            p.get("lastUpdate"), p.get("finishedAt"))
+            p.get("lastUpdate"), p.get("finishedAt"), p.get("startedAt"))
 
 
 def sync(conn, client: AbsClient | None = None) -> dict:
@@ -129,14 +131,27 @@ def sync(conn, client: AbsClient | None = None) -> dict:
                          it.get("addedAt"), int(bool(it.get("isMissing"))), *_progress_cols(progress.get(it["id"]))))
     with conn:  # all or nothing: a failed sync above leaves the old mirror in place
         conn.execute("DELETE FROM abs_items")
-        conn.executemany(f"INSERT INTO abs_items VALUES ({','.join('?' * 15)})", rows)
+        conn.executemany(f"""INSERT INTO abs_items (item_id, library_id, library_name, title, author, series, duration, size, added_at,
+                             is_missing, progress, position, is_finished, last_played, finished_at, started_at) VALUES ({','.join('?' * 16)})""", rows)
     set_setting(conn, "abs_last_sync", utc_now())
     return {"items": len(rows), "libraries": [x["name"] for x in libs]}
 
 
 # =============================================================== matching ======
 def series_key(name: str) -> str:
-    return re.sub(r"\s+(?:series|saga|trilogy)$", "", strip_article(normalize_key(name)))
+    k = re.sub(r"(?<=\S)\s+book \d+\b.*$", "", strip_article(normalize_key(name)))  # "Garden Path, Book 01 - A Quiet Season"
+    return re.sub(r"\s+(?:series|saga|trilogy)$", "", k)
+
+
+def _series_keys(name: str, author: str) -> set[str]:
+    """Keys to file an Audiobookshelf series under; "Walter D. Finch (Harbor Lights)" is also just Harbor Lights."""
+    keys = {series_key(name)}
+    if (m := re.match(r"^(.+?)\s*\((.+)\)$", name)) and _author_matches(m.group(1), author):
+        keys.add(series_key(m.group(2)))
+    return keys
+
+
+GENERIC_SUBTITLE = re.compile(r"^an? .*\b(?:epic|litrpg|fantasy|adventure|harem|novel|gamelit|isekai|series)$")
 
 
 @lru_cache(maxsize=20000)
@@ -155,8 +170,9 @@ def derive_position(title: str, series_name: str) -> tuple[float | None, float |
     m = re.search(r"(?:\b(?:books?|volumes?|vols?\.?)\s*|\s)(\d{1,3})\s*[-–]\s*(\d{1,3})(?!\d)", t, re.I)
     if m and int(m.group(1)) < int(m.group(2)):
         return float(m.group(1)), float(m.group(2))
-    if whole == key:
-        return 1.0, 1.0
+    segs = _segments(title)
+    if whole == key or (len(segs) == 3 and strip_article(segs[1]) == key and GENERIC_SUBTITLE.match(segs[2])):
+        return 1.0, 1.0  # "Mark of the Fool" or "Mark of the Fool: A Progression Fantasy Epic"
     if key and (m := re.search(rf"\b{re.escape(key)}(?: (?:series|saga|trilogy))?(?: (?:book|volume|vol|part))? (\d{{1,3}})\b", whole)):
         return float(m.group(1)), float(m.group(1))
     if m := re.search(r"\b(?:book|volume|vol|part) (\d{1,3}|[ivxl]+)\b", whole):
@@ -169,10 +185,11 @@ def derive_position(title: str, series_name: str) -> tuple[float | None, float |
 
 def title_hit(item_title: str, title: str, series_names=()) -> bool:
     """The item's title, or one ' - ' / ':' part of it, is exactly this book's title."""
-    want, segs = normalize_key(re.sub(r"\([^)]*\)", " ", title or "")), _segments(item_title)
+    want = strip_article(normalize_key(re.sub(r"\([^)]*\)", " ", title or "")))
+    segs = [strip_article(s) for s in _segments(item_title)]
     if not want or not segs:
         return False
-    if segs[0] == want:
+    if want in (segs[0], re.sub(r"^\d{1,2} ", "", segs[0])):  # "06 Tongue Eater"
         return True
     # "Series: Some Later Book" is not book one, even when book one is named after the series
     return len(want) >= 4 and want in segs and series_key(want) not in {series_key(n) for n in series_names}
@@ -187,8 +204,8 @@ class Shelf:
         self.by_series, self.by_token = defaultdict(list), defaultdict(list)
         for it in self.items:
             it["series"] = json.loads(it["series"])
-            for s in it["series"]:
-                self.by_series[series_key(s["name"])].append(it)
+            for k in {k for s in it["series"] for k in _series_keys(s["name"], it["author"])}:
+                self.by_series[k].append(it)
             for tok in {t for t in normalize_key(it["author"]).split() if len(t) > 1}:
                 self.by_token[tok].append(it)
 
@@ -210,7 +227,7 @@ class Shelf:
             for it in self.by_series.get(key, []):
                 if authors and it["author"] and not any(_author_matches(a, it["author"]) for a in authors):
                     continue
-                seq = next((s["seq"] for s in it["series"] if series_key(s["name"]) == key), None)
+                seq = next((s["seq"] for s in it["series"] if key in _series_keys(s["name"], it["author"])), None)
                 lo, hi = parse_position_range(seq)
                 if lo is None:
                     lo, hi = derive_position(it["title"], name)
@@ -258,27 +275,35 @@ class Shelf:
 class GoodreadsReads:
     """Which books Goodreads says you've read, looked up by series + number or by title + author."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, shelves=("read",)):
         self.by_series, self.by_token = defaultdict(list), defaultdict(list)
-        for r in conn.execute("""SELECT title, clean_title, author, series_name, series_position, series_position_raw, exclusive_shelf
-                                 FROM books WHERE removed = 0 AND exclusive_shelf = 'read'"""):
+        for r in conn.execute(f"""SELECT book_id, title, clean_title, author, series_name, series_position, series_position_raw, exclusive_shelf
+                                 FROM books WHERE removed = 0 AND exclusive_shelf IN ({','.join('?' * len(shelves))})""", shelves):
             b = dict(r)
             if b["series_name"]:
                 self.by_series[series_key(b["series_name"])].append(b)
             for tok in {t for t in normalize_key(b["author"]).split() if len(t) > 1}:
                 self.by_token[tok].append(b)
 
-    def has(self, title: str, names: list[str], authors: list[str], lo: float | None, hi: float | None = None) -> bool:
+    def has(self, *args) -> bool:
+        return self.find(*args) is not None
+
+    def find(self, title: str, names: list[str], authors: list[str], lo: float | None, hi: float | None = None) -> dict | None:
         authors = [a for a in authors if a]
         hi = lo if hi is None else hi
         ok = lambda b: not authors or any(_author_matches(a, b["author"] or "") for a in authors)
-        for n in names:
-            for b in self.by_series.get(series_key(n), []) if n and lo is not None else []:
+        for n in names if lo is not None else []:
+            key, spans = series_key(n or ""), []
+            for b in self.by_series.get(key, []):
                 blo, bhi = parse_position_range(b["series_position_raw"])
                 if blo is None:
                     blo = bhi = b["series_position"]
-                if blo is not None and blo <= lo and hi <= bhi and ok(b):
-                    return True
+                # a long series name is proof enough when the author uses a pen name (Shirtaloon / Travis Deverell)
+                if blo is not None and (ok(b) or len(key.split()) >= 4):
+                    spans.append((blo, bhi, b))
+            need = [float(x) for x in range(int(lo), int(hi) + 1)] if hi > lo else [lo]
+            if spans and all(any(s <= x <= e for s, e, _ in spans) for x in need):
+                return next(b for s, e, b in spans if s <= need[0] <= e)
         seen = set()
         for a in authors:
             for tok in {t for t in normalize_key(a).split() if len(t) > 1}:
@@ -286,9 +311,12 @@ class GoodreadsReads:
                     if id(b) in seen:
                         continue
                     seen.add(id(b))
-                    if title_hit(title, b["clean_title"] or b["title"], names) and numbers_compatible(b["clean_title"] or b["title"], lo, title) and ok(b):
-                        return True
-        return False
+                    if None not in (lo, b["series_position"]) and lo != b["series_position"]:
+                        continue
+                    main = (b["clean_title"] or b["title"]).split(":")[0]  # "The Iron Baker 12: King of Loaves"
+                    if ok(b) and (title_hit(title, b["clean_title"] or b["title"], names) or (re.search(r"\d", main) and title_hit(title, main, names))):
+                        return b
+        return None
 
 
 # =========================================================== library page ======
@@ -347,6 +375,41 @@ def _known_totals(conn) -> dict[str, list[dict]]:
                              FROM tracked_series t JOIN series_releases r ON r.series_id = t.id GROUP BY t.id"""):
         for k in {series_key(r["name"]), series_key(r["hardcover_name"] or r["name"])}:
             out[k].append(dict(r))
+    return out
+
+
+# ======================================== finished here, not on Goodreads ======
+BULK_DAY = 8  # this many books "finished" on one day means they were ticked off in bulk, not read that day
+
+
+def missing_on_goodreads(conn) -> list[dict]:
+    """Books finished on Audiobookshelf that your latest Goodreads export doesn't have as read, newest first."""
+    reads, other = GoodreadsReads(conn), GoodreadsReads(conn, shelves=("to-read", "currently-reading"))
+    handled = {r[0] for r in conn.execute("SELECT item_id FROM goodreads_handled")}
+    rows = [dict(r) for r in conn.execute("SELECT * FROM abs_items WHERE is_finished = 1")]
+    day = lambda ms: datetime.fromtimestamp(ms / 1000).date().isoformat() if ms else None
+    per_day = Counter(day(r["finished_at"]) for r in rows)
+    out, seen = [], set()
+    for r in sorted(rows, key=lambda r: r["finished_at"] or 0, reverse=True):
+        ser = json.loads(r["series"])
+        lo = hi = None
+        if ser:
+            lo, hi = parse_position_range(ser[0]["seq"])
+            if lo is None:
+                lo, hi = derive_position(r["title"], ser[0]["name"])
+        names, key = [s["name"] for s in ser], (series_key(ser[0]["name"]), lo) if ser and lo else (r["title"], r["author"])
+        if key in seen or reads.has(r["title"], names, [r["author"]], lo, hi):
+            continue
+        seen.add(key)
+        gr = other.find(r["title"], names, [r["author"]], lo, hi)
+        finished = day(r["finished_at"])
+        bulk = per_day[finished] >= BULK_DAY
+        title = re.sub(r"\s*\((?:un)?abridged\)", "", r["title"], flags=re.I)
+        out.append({"item_id": r["item_id"], "title": title, "author": r["author"], "library": r["library_name"],
+                    "series": names[0] if names else None, "position": lo, "finished": finished, "started": day(r["started_at"]),
+                    "date_reliable": bool(finished) and not bulk, "goodreads_shelf": gr and gr["exclusive_shelf"], "handled": r["item_id"] in handled,
+                    "goodreads_url": f"https://www.goodreads.com/book/show/{gr['book_id']}" if gr else
+                    "https://www.goodreads.com/search?q=" + urllib.parse.quote_plus(f"{_segments(title)[0]} {r['author'].split(',')[0]}")})
     return out
 
 
@@ -416,6 +479,6 @@ def undo_finish(conn, client: AbsClient, batch: str) -> dict:
 def _refresh_progress(conn, client: AbsClient, ids: list[str]) -> dict:
     live = client.progress()
     with conn:
-        conn.executemany("""UPDATE abs_items SET progress = ?, position = ?, is_finished = ?, last_played = ?, finished_at = ?
+        conn.executemany("""UPDATE abs_items SET progress = ?, position = ?, is_finished = ?, last_played = ?, finished_at = ?, started_at = ?
                             WHERE item_id = ?""", [(*_progress_cols(live.get(i)), i) for i in ids])
     return live

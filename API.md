@@ -30,7 +30,8 @@ curl -s localhost:8000/api/summary | jq .whats_next
 | `GET /api/want/suggestions` | local | Downloaded or shelved to-read, but not started or listed |
 | `POST /api/want/import` | local, then background | `{"text": "<CSV or pasted cells with a header row>", "dry_run": true}` |
 
-Fields you can set: `name`, `author`, `category`, `desire` (1–5), `status` (`want` `reading` `done` `dropped`), `notes`,
+Fields you can set: `name`, `author`, `category`, `desire` (1–5), `status` (`want` `reading` `waiting` `done` `dropped`), `notes`,
+`tags` (relationship types or other labels),
 `total_books` (only used while Hardcover has no book list), `is_complete` (is the *series* finished; `null` = use Hardcover's answer).
 When adding, also `kind` (`series` or `book`) and `hardcover_series_id`.
 
@@ -84,6 +85,31 @@ Finishing changes the real Audiobookshelf account, so show the preview and ask f
 curl -s localhost:8000/api/abs/finish | jq '.[] | {title, progress, minutes_left}'
 curl -s localhost:8000/api/abs/finish -H 'Content-Type: application/json' -d '{"threshold": 0.85}' | jq '{batch, n: (.finished|length), failed}'
 ```
+
+## Goodreads to-do list
+
+| Endpoint | Cost | Notes |
+|---|---|---|
+| `GET /api/goodreads/missing?include_handled=false` | local | Finished on Audiobookshelf but not read in the latest Goodreads export: `title`, `author`, `started`, `finished`, `date_reliable`, `goodreads_shelf`, `goodreads_url` |
+| `POST /api/goodreads/missing/{item_id}/handled` | local | `{"on": true}` ticks a book off. Doesn't touch Goodreads, which has no API |
+
+`date_reliable: false` means many books were ticked off on that day, so `finished` isn't the day it was read.
+
+```sh
+curl -s localhost:8000/api/goodreads/missing | jq '.[] | {title, author, finished, date_reliable}'
+```
+
+## Google Sheet
+
+| Endpoint | Cost | Notes |
+|---|---|---|
+| `GET /api/sheet/status` | local | Connected? Last sync? |
+| `POST /api/sheet/sync` | **Google write** | `{"missing": "ask"}`. Two-way sync of the "What's next" tab |
+| `GET /api/sheet/script` · `POST /api/sheet/connect` | local · Google | One-time setup, normally done in the app. The script contains a secret |
+
+The sync reply lists `changed_here`, `added_here`, `removed_here`, `added_to_sheet`, `removed_from_sheet`, `cells_updated`, `clashes`
+(edited on both sides; the sheet wins) and `problems`. Removing a row on either side removes it on the other. If many rows vanish from the
+sheet at once you get a 409 and nothing changes: ask the user, then repeat with `"missing": "restore"` or `"remove"`.
 
 ## Series radar and discover
 

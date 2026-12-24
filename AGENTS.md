@@ -5,7 +5,7 @@ This is the user's single, current project for reading stats, series tracking, t
 
 - **To answer questions or change the list, use the HTTP API: read [API.md](API.md).** Start with `GET /api/summary`.
 - Don't edit `data/bookstats.db` directly while the container runs.
-- `POST /api/abs/finish` and `POST /api/push` write to outside accounts. Show the preview and get the user's OK first.
+- `POST /api/abs/finish`, `POST /api/push` and `POST /api/sheet/sync` write to outside accounts. Show the preview and get the user's OK first.
 - Hardcover calls are limited. Prefer local endpoints; don't loop over `hardcover=true` searches or use `force`.
 - `.env` holds API keys: never print or commit it.
 

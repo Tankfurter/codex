@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import abs as abs_, db, hardcover, hcpush, importer, series, stats, want
+from . import abs as abs_, db, hardcover, hcpush, importer, series, sheet, stats, want
 from .goodreads import ws
 from .hardcover import HardcoverClient, HardcoverError, load_token
 
@@ -494,8 +494,9 @@ class WantNew(BaseModel):
     kind: Literal["series", "book"] = "series"
     category: str | None = None
     desire: int = Field(3, ge=1, le=5)
-    status: Literal["want", "reading", "done", "dropped"] = "want"
+    status: Literal["want", "reading", "waiting", "done", "dropped"] = "want"
     notes: str | None = None
+    tags: str | None = Field(None, description="relationship types or any other labels")
     total_books: int | None = Field(None, ge=0, description="only used while Hardcover has no book list for the series")
     is_complete: bool | None = Field(None, description="leave out to use Hardcover's answer")
     hardcover_series_id: int | None = Field(None, description="from /api/want/search; without it the series is matched in the background")
@@ -507,8 +508,9 @@ class WantEdit(BaseModel):
     author: str | None = None
     category: str | None = None
     desire: int | None = Field(None, ge=1, le=5)
-    status: Literal["want", "reading", "done", "dropped"] | None = None
+    status: Literal["want", "reading", "waiting", "done", "dropped"] | None = None
     notes: str | None = None
+    tags: str | None = Field(None, description="relationship types or any other labels")
     total_books: int | None = Field(None, ge=0)
     is_complete: bool | None = None
 
@@ -672,6 +674,86 @@ def abs_undo(body: Undo):
     return _abs_call(lambda c, client: abs_.undo_finish(c, client, body.batch))
 
 
+@app.get("/api/goodreads/missing")
+def goodreads_missing(include_handled: bool = False):
+    """Finished on Audiobookshelf but not read in your latest Goodreads export, with finish dates. date_reliable is false
+    when many books were ticked off on the same day."""
+    with lock:
+        return [b for b in abs_.missing_on_goodreads(conn) if include_handled or not b["handled"]]
+
+
+@app.post("/api/goodreads/missing/{item_id}/handled")
+def goodreads_handled(item_id: str, f: Flag):
+    """Tick a book off that list (on: false brings it back). Changes nothing on Goodreads."""
+    with lock:
+        if f.on:
+            conn.execute("INSERT OR REPLACE INTO goodreads_handled VALUES (?, ?)", (item_id, db.utc_now()))
+        else:
+            conn.execute("DELETE FROM goodreads_handled WHERE item_id = ?", (item_id,))
+        conn.commit()
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------- Google Sheet ----
+_sheet_lock = threading.Lock()
+
+
+def _sheet_job(fn):
+    if not _sheet_lock.acquire(blocking=False):
+        raise HTTPException(409, "A sheet sync is already running")
+    c = db.connect(_db_path())
+    try:
+        return fn(c)
+    except sheet.ManyMissing as e:
+        raise HTTPException(409, {"message": str(e), "missing": e.names})
+    except sheet.SheetError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        c.close()
+        _sheet_lock.release()
+
+
+@app.get("/api/sheet/status")
+def sheet_status():
+    with lock:
+        return {"connected": bool(db.get_setting(conn, "sheet_url")), "last_sync": db.get_setting(conn, "sheet_last_sync"), "tab": sheet.TAB}
+
+
+@app.get("/api/sheet/script")
+def sheet_script():
+    """The Apps Script to paste into the Google Sheet (contains the shared secret)."""
+    with lock:
+        return Response(sheet.script(conn), media_type="text/plain; charset=utf-8")
+
+
+class SheetConnect(BaseModel):
+    url: str = Field(description="the deployed web app address, ending in /exec")
+
+
+@app.post("/api/sheet/connect")
+def sheet_connect(body: SheetConnect):
+    """Save the web app address after checking that it answers. Creates the tab in the sheet if it isn't there."""
+    def check(c):
+        sheet.caller(c, body.url.strip())("read")
+        db.set_setting(c, "sheet_url", body.url.strip())
+        return {"ok": True}
+    return _sheet_job(check)
+
+
+class SheetSync(BaseModel):
+    missing: Literal["ask", "restore", "remove"] = Field("ask", description="if many rows vanished from the sheet: refuse with 409, "
+                                                         "put them back, or remove them here too")
+
+
+@app.post("/api/sheet/sync")
+def sheet_sync(body: SheetSync):
+    """Two-way sync with the Google Sheet. Returns what changed on each side; if both changed a cell, the sheet wins."""
+    res = _sheet_job(lambda c: sheet.sync(c, sheet.caller(c), body.missing))
+    if res["added_here"]:
+        res["sync_started"] = start_sync(enrich=False, reason="new from the sheet")
+    return res
+
+
 # -------------------------------------------------------------------------- summary ----
 @app.get("/api/hardcover/usage")
 def hardcover_usage(days: int = 30):
@@ -687,7 +769,7 @@ def summary():
         wl, lib, r = want.listing(conn), abs_.library(conn), series.build_radar(conn)
         want.flag_downloaded(conn, r["up_next"])
         reading = [dict(b) for b in conn.execute("SELECT title, author FROM books WHERE removed = 0 AND exclusive_shelf = 'currently-reading'")]
-    active = [e for e in wl if e["status"] in ("want", "reading")]
+    active = [e for e in wl if e["status"] not in ("done", "dropped")]
     return {"currently_reading": reading,
             "whats_next": [{k: e[k] for k in pick} for e in active if e["stage"] != "caught_up"][:15],
             "whats_next_counts": dict(Counter(e["stage"] for e in active)),

@@ -137,11 +137,11 @@ def test_sheet_parsing():
     r = want.parse_sheet("Series\tAuthor\t# of Books\tCatagory\tComplete\tDownloaded\n"
                          "Saga\tA. Writer\t7\tLitRPG\tYes\tx\nOther\tB\t\t\tNo\t\n\t\t\t\t\t\n")
     assert r["ignored"] == ["Downloaded"] and len(r["rows"]) == 2
-    assert r["rows"][0] == {"name": "Saga", "author": "A. Writer", "category": "LitRPG", "notes": None, "total_books": 7,
+    assert r["rows"][0] == {"name": "Saga", "author": "A. Writer", "category": "LitRPG", "notes": None, "tags": None, "total_books": 7,
                             "is_complete": 1, "status": "want", "desire": 3}
-    assert "is_complete" not in r["rows"][1]
+    assert r["rows"][1]["is_complete"] == 0
     s = want.parse_sheet("Name,Status,Priority\nA,Ongoing,High\nB,Reading,9\nC,Complete,2")["rows"]
-    assert [(x["status"], x["desire"], x.get("is_complete")) for x in s] == [("want", 5, None), ("reading", 4, None), ("want", 2, 1)]
+    assert [(x["status"], x["desire"], x.get("is_complete")) for x in s] == [("want", 5, 0), ("reading", 4, None), ("want", 2, 1)]
     with pytest.raises(ValueError):
         want.parse_sheet("Foo,Bar\n1,2")
 
