@@ -5,6 +5,8 @@ import tempfile
 os.environ["BOOKSTATS_DATA"] = tempfile.mkdtemp(prefix="bookstats-test-")
 os.environ.pop("HARDCOVER_API_KEY", None)
 os.environ.pop("HARDCOVER_TOKEN", None)
+for k in ("ABS_URL", "ABS_API_TOKEN", "ABS_LIBRARIES"):
+    os.environ.pop(k, None)
 
 import pytest  # noqa: E402
 

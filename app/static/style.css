@@ -214,3 +214,20 @@ th:not([data-k]) { cursor: pointer; user-select: none; }
 th:not([data-k]):hover { color: var(--ink); }
 th[data-dir="asc"]::after { content: " ▲"; font-size: 10px; }
 th[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
+
+/* ---- what's next / audiobooks ---- */
+.table-wrap.tall { max-height: 720px; }
+.meter.stacked { display: flex; height: 8px; margin: 3px 0; background: var(--empty); box-shadow: inset 0 0 0 1px var(--axis); }
+.meter.stacked > div { border-radius: 0; flex: none; }
+.desire { display: inline-flex; }
+.desire button { border: 0; background: none; padding: 4px 2px; cursor: pointer; }
+.desire button::before { content: ""; display: block; width: 11px; height: 11px; border-radius: 50%; background: var(--empty); box-shadow: inset 0 0 0 1px var(--axis); }
+.desire button.on::before { background: var(--s2); box-shadow: none; }
+.desire button:hover::before { box-shadow: 0 0 0 2px var(--axis); }
+.disclose { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 6px 0 0; }
+.cell { border: 1px solid transparent; background: none; border-radius: 6px; padding: 2px 4px; width: 165px; }
+select.cell { width: auto; }
+.cell:hover, .cell:focus { border-color: var(--border); background: var(--page); }
+select option { background: var(--surface); color: var(--ink); }
+.vol-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 4px 20px; padding: 4px 0 8px; }
+.vol-list .is-read { color: var(--muted); }

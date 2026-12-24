@@ -150,6 +150,57 @@ CREATE TABLE IF NOT EXISTS author_releases (
     dismissed     INTEGER NOT NULL DEFAULT 0,
     first_seen_at TEXT
 );
+
+-- ---- what's next: series (or single books) you want to read -------------------------
+CREATE TABLE IF NOT EXISTS want_list (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind           TEXT NOT NULL DEFAULT 'series',     -- series | book
+    name           TEXT NOT NULL,
+    author         TEXT NOT NULL DEFAULT '',
+    normalized_key TEXT UNIQUE NOT NULL,
+    category       TEXT,
+    desire         INTEGER NOT NULL DEFAULT 3,         -- 1..5
+    status         TEXT NOT NULL DEFAULT 'want',       -- want | reading | done | dropped
+    notes          TEXT,
+    total_books    INTEGER,                            -- typed by you; used when Hardcover has no book list
+    is_complete    INTEGER,                            -- your override; NULL = whatever Hardcover says
+    series_id      INTEGER REFERENCES tracked_series(id) ON DELETE SET NULL,
+    added_at       TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    finished_at    TEXT
+);
+
+-- ---- Audiobookshelf mirror (rebuilt on every Audiobookshelf sync) --------------------
+CREATE TABLE IF NOT EXISTS abs_items (
+    item_id      TEXT PRIMARY KEY,
+    library_id   TEXT NOT NULL,
+    library_name TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    author       TEXT NOT NULL DEFAULT '',
+    series       TEXT NOT NULL DEFAULT '[]',           -- JSON [{name, seq}]
+    duration     REAL NOT NULL DEFAULT 0,              -- seconds
+    size         INTEGER NOT NULL DEFAULT 0,
+    added_at     INTEGER,                              -- epoch ms, as Audiobookshelf sends it
+    is_missing   INTEGER NOT NULL DEFAULT 0,
+    progress     REAL NOT NULL DEFAULT 0,              -- 0..1
+    position     REAL NOT NULL DEFAULT 0,              -- seconds
+    is_finished  INTEGER NOT NULL DEFAULT 0,
+    last_played  INTEGER,
+    finished_at  INTEGER
+);
+
+-- What "mark as finished" changed on Audiobookshelf, so it can be undone.
+CREATE TABLE IF NOT EXISTS abs_finish_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch       TEXT NOT NULL,
+    item_id     TEXT NOT NULL,
+    title       TEXT,
+    progress    REAL,
+    position    REAL,
+    last_played INTEGER,
+    applied_at  TEXT NOT NULL,
+    undone      INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # Columns added to books for the merged app (computed on every import).
@@ -185,6 +236,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     have = {r["name"] for r in conn.execute("PRAGMA table_info(series_releases)")}
     if "first_seen_at" not in have:
         conn.execute("ALTER TABLE series_releases ADD COLUMN first_seen_at TEXT")
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(tracked_series)")}
+    if "source" not in have:  # library = you've read it; want = only on the what's-next list
+        conn.execute("ALTER TABLE tracked_series ADD COLUMN source TEXT NOT NULL DEFAULT 'library'")
     conn.execute("CREATE INDEX IF NOT EXISTS books_series ON books(series_id)")
     conn.commit()
     return conn

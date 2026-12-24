@@ -62,14 +62,16 @@ def _score_series(gr_name: str, gr_author: str, doc: dict) -> float:
         if overlap < .5:
             return -5.0
         score = overlap * 60
-    score += 50 if _author_matches(gr_author, hc_author) else (-25 if hc_author else 0)
+    score += 50 if _author_matches(gr_author, hc_author) else (-25 if hc_author and gr_author else 0)
     return score + min(count, 25) * .4 - penalty
 
 
 def series_candidates(client: HardcoverClient, name: str, author: str) -> list[dict]:
     """Scored Hardcover series candidates, best first (for the manual-link picker)."""
     seen, out = set(), []
-    for q in (f"{name} {author}", name):
+    for q in dict.fromkeys((f"{name} {author}".strip(), name)):
+        if any(c["score"] >= 95 for c in out):
+            break  # already a confident match: save the second call
         for d in client.search_series(q, per_page=8):
             if not d.get("id") or d["id"] in seen:
                 continue
@@ -83,7 +85,7 @@ def series_candidates(client: HardcoverClient, name: str, author: str) -> list[d
 def _find_series(client: HardcoverClient, conn, row) -> dict | None:
     name, author = row["name"], row["author"]
     best, best_score = None, 0.0
-    for q, threshold in ((f"{name} {author}", 95.0), (name, 85.0)):
+    for q, threshold in (((f"{name} {author}", 95.0), (name, 85.0)) if author else ((name, 85.0),)):
         for d in client.search_series(q, per_page=8):
             sc = _score_series(name, author, d)
             if sc > best_score:
@@ -138,20 +140,62 @@ def match_series(conn, client: HardcoverClient, retry_unmatched=False, report: P
 
 
 def link_series(conn, client: HardcoverClient, series_id: int, hc_id: int) -> dict:
-    batch = client.fetch_series_batch([hc_id])
+    batch = client.fetch_series_batch([hc_id], tags=True)
     if not batch:
         raise ValueError(f"Hardcover series {hc_id} not found")
-    s = batch[0]
+    link_series_data(conn, series_id, batch[0])
+    return batch[0]
+
+
+def link_series_data(conn, series_id: int, s: dict) -> None:
+    """link_series, for series data that has already been fetched."""
     conn.execute("""UPDATE tracked_series SET hardcover_series_id = ?, hardcover_name = ?, hardcover_slug = ?,
                     hardcover_author = ?, match_status = 'manual' WHERE id = ?""",
-                 (hc_id, s.get("name"), s.get("slug"), (s.get("author") or {}).get("name") or "", series_id))
+                 (int(s["id"]), s.get("name"), s.get("slug"), (s.get("author") or {}).get("name") or "", series_id))
     conn.execute("DELETE FROM series_releases WHERE series_id = ?", (series_id,))  # old match's books
     _store_series(conn, s, [series_id])
     conn.commit()
-    return s
 
 
 # ============================================================ release sync ======
+# The specific label says more than "Fantasy" when a series has both.
+SPECIFIC_GENRES = ("LitRPG", "GameLit", "Progression Fantasy", "Cultivation", "Urban Fantasy", "Epic Fantasy", "Dark Fantasy",
+                   "Space Opera", "Military Science Fiction", "Cozy Fantasy")
+
+
+def _category(sdata: dict) -> str | None:
+    """A genre label for a series, from its most-read book (only when tags were fetched)."""
+    books = [bs["book"] for bs in sdata.get("book_series") or [] if (bs.get("book") or {}).get("cached_tags")]
+    if not books:
+        return None
+    return pick_category(top_tags(max(books, key=lambda b: int(b.get("users_count") or 0))["cached_tags"], "Genre", 5))
+
+
+def pick_category(genres: list[str]) -> str | None:
+    return next((g for g in genres if g in SPECIFIC_GENRES), genres[0] if genres else None)
+
+
+def due_series(conn, force=False, today: date | None = None) -> dict[int, list[int]]:
+    """Hardcover series id -> local ids that need refetching.
+
+    Release lists change slowly, so: a series with a book due in the next 60 days (or just out) is checked daily, other
+    ongoing series every 3 days, finished ones monthly. Series only on the what's-next list stop once dropped.
+    """
+    today = today or date.today()
+    soon = {r[0] for r in conn.execute("SELECT DISTINCT series_id FROM series_releases WHERE release_date BETWEEN ? AND ?",
+                                       ((today - timedelta(days=7)).isoformat(), (today + timedelta(days=60)).isoformat()))}
+    due, groups = set(), defaultdict(list)
+    for r in conn.execute("""SELECT t.id, t.hardcover_series_id AS hc, t.is_completed, t.last_synced_at FROM tracked_series t
+                             WHERE t.muted = 0 AND t.match_status IN ('matched', 'manual') AND t.hardcover_series_id IS NOT NULL
+                             AND (t.source != 'want' OR EXISTS (SELECT 1 FROM books b WHERE b.series_id = t.id AND b.removed = 0)
+                                  OR EXISTS (SELECT 1 FROM want_list w WHERE w.series_id = t.id AND w.status != 'dropped'))"""):
+        groups[int(r["hc"])].append(int(r["id"]))
+        every = 1 if r["id"] in soon else 30 if r["is_completed"] else 3
+        if force or not r["last_synced_at"] or r["last_synced_at"][:10] <= (today - timedelta(days=every)).isoformat():
+            due.add(int(r["hc"]))
+    return {hc: ids for hc, ids in groups.items() if hc in due}
+
+
 def _store_series(conn, sdata: dict, local_ids: list[int]) -> int:
     now = utc_now()
     completed = sdata.get("is_completed")
@@ -169,7 +213,10 @@ def _store_series(conn, sdata: dict, local_ids: list[int]) -> int:
         if key not in by_pos or int(book.get("users_count") or 0) > int(by_pos[key]["book"].get("users_count") or 0):
             by_pos[key] = {"pos": pos, "details": details, "book": book}
     n = 0
+    category = _category(sdata)
     for sid in local_ids:
+        if category:
+            conn.execute("UPDATE want_list SET category = ? WHERE series_id = ? AND category IS NULL", (category, sid))
         conn.execute("""UPDATE tracked_series SET hardcover_name = COALESCE(?, hardcover_name),
                         hardcover_slug = COALESCE(?, hardcover_slug),
                         hardcover_author = CASE WHEN ? != '' THEN ? ELSE hardcover_author END,
@@ -192,20 +239,20 @@ def _store_series(conn, sdata: dict, local_ids: list[int]) -> int:
     return n
 
 
-def sync_releases(conn, client: HardcoverClient, report: Progress = print) -> tuple[int, int]:
-    rows = conn.execute("""SELECT id, hardcover_series_id FROM tracked_series WHERE muted = 0
-                           AND match_status IN ('matched', 'manual') AND hardcover_series_id IS NOT NULL""").fetchall()
-    hc_to_local: dict[int, list[int]] = defaultdict(list)
-    for r in rows:
-        hc_to_local[int(r["hardcover_series_id"])].append(int(r["id"]))
-    ids = list(hc_to_local)
+def sync_releases(conn, client: HardcoverClient, report: Progress = print, force=False) -> tuple[int, int]:
+    hc_to_local = due_series(conn, force)
+    no_category = {r[0] for r in conn.execute("SELECT series_id FROM want_list WHERE category IS NULL AND series_id IS NOT NULL")}
+    # series that still need a category go first, so as few batches as possible carry the heavier tags
+    ids = sorted(hc_to_local, key=lambda h: no_category.isdisjoint(hc_to_local[h]))
     total = 0
     for start in range(0, len(ids), 20):
         report(f"Fetching releases {start + 1}–{min(start + 20, len(ids))} of {len(ids)} series")
-        for sdata in client.fetch_series_batch(ids[start:start + 20]):
+        chunk = ids[start:start + 20]
+        tags = any(not no_category.isdisjoint(hc_to_local[h]) for h in chunk)
+        for sdata in client.fetch_series_batch(chunk, tags):
             total += _store_series(conn, sdata, hc_to_local.get(int(sdata["id"]), []))
         conn.commit()
-    return len(rows), total
+    return len(ids), total
 
 
 # =========================================================== enrichment =========
@@ -396,18 +443,23 @@ def sync_author_releases(conn, client: HardcoverClient, report: Progress = print
 
 
 # ============================================================== full sync =======
-def run_sync(conn, retry_unmatched=False, enrich=True, report: Progress = print) -> dict:
+def run_sync(conn, retry_unmatched=False, enrich=True, report: Progress = print, force=False) -> dict:
+    """force refetches everything; otherwise only what is due (see due_series; author watch is weekly)."""
     client = HardcoverClient()
     out: dict[str, Any] = {}
     out["matched"], out["unmatched"] = match_series(conn, client, retry_unmatched, report)
-    out["series"], out["releases"] = sync_releases(conn, client, report)
+    out["series"], out["releases"] = sync_releases(conn, client, report, force)
     if enrich:
         try:
             out["enriched"] = enrich_books(conn, client, report)
         except Exception as e:  # noqa: BLE001 - enrichment is a bonus; keep the release sync
             out["enrich_error"] = str(e)
         try:
-            out["author_releases"] = sync_author_releases(conn, client, report)
+            week_ago = (date.today() - timedelta(days=7)).isoformat()
+            new_books = sum(out.get("enriched", {}).get(k, 0) for k in ("isbn", "search"))
+            if force or new_books or (get_setting(conn, "last_author_sync") or "")[:10] <= week_ago:
+                out["author_releases"] = sync_author_releases(conn, client, report)
+                set_setting(conn, "last_author_sync", utc_now())
         except Exception as e:  # noqa: BLE001
             out["author_error"] = str(e)
     e = out.get("enriched") or {}
@@ -452,6 +504,8 @@ def build_radar(conn, include_extras: bool | None = None, today: date | None = N
                    "hardcover_slug": s["hardcover_slug"], "is_completed": s["is_completed"],
                    "match_status": s["match_status"], "muted": bool(s["muted"]),
                    "read_count": sum(1 for b in books if b["exclusive_shelf"] == "read"), "highest_read": highest(rd)}
+        if s["source"] == "want" and not rd:
+            continue  # wanted but not started: that's the what's-next list's job, not the radar's
         if s["muted"]:
             muted.append(summary)
         elif s["match_status"] not in ("matched", "manual") or not s["hardcover_series_id"]:
@@ -566,7 +620,10 @@ def discover(conn, today: date | None = None) -> dict:
     for b in conn.execute("SELECT clean_title, title, author FROM books WHERE removed = 0"):
         lib_titles[normalize_key(b["author"])].append(b["clean_title"] or b["title"])
     lib_ids = {r[0] for r in conn.execute("SELECT hc_book_id FROM hc_books WHERE hc_book_id IS NOT NULL")}
-    radar_ids = {r[0] for r in conn.execute("SELECT hardcover_book_id FROM series_releases")}
+    radar_ids = {r[0] for r in conn.execute(
+        """SELECT r.hardcover_book_id FROM series_releases r JOIN tracked_series t ON t.id = r.series_id
+           WHERE t.source != 'want' OR EXISTS (SELECT 1 FROM books b WHERE b.series_id = t.id AND b.removed = 0
+                                               AND b.exclusive_shelf IN ('read', 'currently-reading'))""")}
     authors = {a["id"]: a for a in watched_authors(conn)}
     out, up = [], []
     for r in conn.execute("SELECT * FROM author_releases WHERE dismissed = 0"):

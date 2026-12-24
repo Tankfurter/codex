@@ -4,22 +4,25 @@ import io
 import logging
 import os
 import threading
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import db, hcpush, importer, series, stats
+from . import abs as abs_, db, hardcover, hcpush, importer, series, stats, want
 from .goodreads import ws
 from .hardcover import HardcoverClient, HardcoverError, load_token
 
 STATIC = Path(__file__).parent / "static"
 INBOX = db.DATA_DIR / "inbox"
 AUTO_SYNC_HOURS = float(os.environ.get("AUTO_SYNC_HOURS", "24"))  # 0 disables the daily Hardcover sync
+ABS_SYNC_MINUTES = float(os.environ.get("ABS_SYNC_MINUTES", "60"))  # 0 disables the Audiobookshelf refresh
 log = logging.getLogger("bookstats")
 
 conn = db.connect()
@@ -63,8 +66,37 @@ def start_job(label: str, fn) -> bool:
     return True
 
 
-def start_sync(retry_unmatched=False, enrich=True, reason="manual") -> bool:
-    return start_job(f"sync ({reason})", lambda c, report: series.run_sync(c, retry_unmatched, enrich, report=report))
+def start_sync(retry_unmatched=False, enrich=True, reason="manual", force=False) -> bool:
+    return start_job(f"sync ({reason})", lambda c, report: series.run_sync(c, retry_unmatched, enrich, report=report, force=force))
+
+
+ABS_STATE = {"running": False, "last_error": ""}
+_abs_lock = threading.Lock()  # one Audiobookshelf refresh or write at a time
+
+
+def abs_job(fn):
+    """Run fn(conn, client) on its own connection, so a slow server never blocks the rest of the app."""
+    with _abs_lock:
+        ABS_STATE["running"] = True
+        c = db.connect(_db_path())
+        try:
+            res = fn(c, abs_.AbsClient())
+            ABS_STATE["last_error"] = ""
+            return res
+        except abs_.AbsError as e:
+            ABS_STATE["last_error"] = str(e)
+            raise
+        finally:
+            c.close()
+            ABS_STATE["running"] = False
+
+
+def abs_refresh():
+    try:
+        abs_job(abs_.sync)
+    except Exception as e:  # noqa: BLE001 - keep the old mirror and try again next time
+        ABS_STATE["last_error"] = str(e)
+        log.warning("Audiobookshelf sync failed: %s", e)
 
 
 def sync_due() -> bool:
@@ -110,6 +142,8 @@ async def background_loop():
         await asyncio.to_thread(scan_inbox)
         if tick % 30 == 0 and await asyncio.to_thread(sync_due):  # every 30 min
             start_sync(reason="scheduled")
+        if ABS_SYNC_MINUTES and tick % max(1, round(ABS_SYNC_MINUTES)) == 0 and abs_.load_config():
+            await asyncio.to_thread(abs_refresh)
         tick += 1
         await asyncio.sleep(60)
 
@@ -121,7 +155,8 @@ async def lifespan(app):
     task.cancel()
 
 
-app = FastAPI(title="Bookstats", lifespan=lifespan)
+app = FastAPI(title="Bookstats", lifespan=lifespan, description="Reading stats, series radar, what's-next list and Audiobookshelf. "
+              "Start with GET /api/summary. Recipes are in API.md in the project folder.")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -248,13 +283,14 @@ def export_clean(rating_mode: str = "round"):
 def _meta():
     job = {k: v for k, v in JOB.items() if k != "last_result"}
     return {"has_token": bool(load_token()), "last_sync": series.last_sync(conn), "job": job,
-            "auto_sync_hours": AUTO_SYNC_HOURS}
+            "auto_sync_hours": AUTO_SYNC_HOURS, "usage": hardcover.usage(7)}
 
 
 @app.get("/api/radar")
 def radar(extras: int | None = None):
     with lock:
         r = series.build_radar(conn, None if extras is None else bool(extras))
+        want.flag_downloaded(conn, r["out_now"])
         r["meta"] = _meta()
         return r
 
@@ -262,13 +298,14 @@ def radar(extras: int | None = None):
 class SyncReq(BaseModel):
     retry_unmatched: bool = False
     enrich: bool = True
+    force: bool = Field(False, description="refetch everything instead of only what is due (costs more Hardcover calls)")
 
 
 @app.post("/api/sync")
 def sync(req: SyncReq):
     if not load_token():
         raise HTTPException(400, "No Hardcover API key configured (HARDCOVER_API_KEY in .env)")
-    if not start_sync(req.retry_unmatched, req.enrich):
+    if not start_sync(req.retry_unmatched, req.enrich, force=req.force):
         raise HTTPException(409, "A sync is already running")
     return {"started": True}
 
@@ -448,6 +485,215 @@ def calendar():
         lines.append("END:VEVENT")
     lines.append("END:VCALENDAR")
     return Response("\r\n".join(lines) + "\r\n", media_type="text/calendar; charset=utf-8")
+
+
+# --------------------------------------------------------------------- what's next ----
+class WantNew(BaseModel):
+    name: str
+    author: str = ""
+    kind: Literal["series", "book"] = "series"
+    category: str | None = None
+    desire: int = Field(3, ge=1, le=5)
+    status: Literal["want", "reading", "done", "dropped"] = "want"
+    notes: str | None = None
+    total_books: int | None = Field(None, ge=0, description="only used while Hardcover has no book list for the series")
+    is_complete: bool | None = Field(None, description="leave out to use Hardcover's answer")
+    hardcover_series_id: int | None = Field(None, description="from /api/want/search; without it the series is matched in the background")
+
+
+class WantEdit(BaseModel):
+    """Send only the fields to change. is_complete: null goes back to Hardcover's answer."""
+    name: str | None = None
+    author: str | None = None
+    category: str | None = None
+    desire: int | None = Field(None, ge=1, le=5)
+    status: Literal["want", "reading", "done", "dropped"] | None = None
+    notes: str | None = None
+    total_books: int | None = Field(None, ge=0)
+    is_complete: bool | None = None
+
+
+@app.get("/api/want")
+def want_listing(status: str | None = None, stage: str | None = None):
+    """Your what's-next list, best pick first. stage: ready | partial | needed | caught_up | unknown."""
+    with lock:
+        rows = want.listing(conn)
+    return [e for e in rows if (not status or e["status"] == status) and (not stage or e["stage"] == stage)]
+
+
+@app.post("/api/want", status_code=201)
+def want_add(body: WantNew):
+    """Add a series or book. Costs at most one Hardcover call, and none if the series is already tracked."""
+    data = None
+    if body.kind == "series" and body.hardcover_series_id:
+        with lock:
+            known = conn.execute("SELECT 1 FROM tracked_series WHERE hardcover_series_id = ? AND last_synced_at IS NOT NULL",
+                                 (body.hardcover_series_id,)).fetchone()
+        if not known:
+            try:
+                data = next(iter(_client().fetch_series_batch([body.hardcover_series_id], tags=True)), None)
+            except HardcoverError as e:
+                raise HTTPException(502, str(e))
+            if not data:
+                raise HTTPException(404, "No such series on Hardcover")
+    try:
+        with lock:
+            wid = want.add(conn, **body.model_dump(), hc_data=data)
+            entry = next(e for e in want.listing(conn) if e["id"] == wid)
+    except want.Duplicate as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if entry["match_status"] == "pending":
+        start_sync(enrich=False, reason="new on what's next")
+    return entry
+
+
+@app.patch("/api/want/{wid}")
+def want_edit(wid: int, body: WantEdit):
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("name", "author", "desire", "status"):
+        if k in changes and changes[k] is None:
+            raise HTTPException(400, f"{k} can't be empty")
+    try:
+        with lock:
+            want.update(conn, wid, changes)
+            return next(e for e in want.listing(conn) if e["id"] == wid)
+    except KeyError:
+        raise HTTPException(404, "No such entry")
+    except want.Duplicate as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/want/{wid}")
+def want_remove(wid: int):
+    try:
+        with lock:
+            want.remove(conn, wid)
+    except KeyError:
+        raise HTTPException(404, "No such entry")
+    return {"ok": True}
+
+
+@app.get("/api/want/search")
+def want_search(q: str, author: str = "", hardcover: bool = False):
+    """Find a series to add. Local by default (free); hardcover=true also asks Hardcover (1-2 calls, cached 14 days)."""
+    with lock:
+        out = {"local": want.local_matches(conn, q), "hardcover": None}
+    if hardcover:
+        try:
+            out["hardcover"] = [c for c in series.series_candidates(_client(), q, author) if c["books"]]
+        except HardcoverError as e:
+            raise HTTPException(502, str(e))
+    return out
+
+
+@app.get("/api/want/suggestions")
+def want_suggestions():
+    """Series you've downloaded or shelved as to-read but not started or listed."""
+    with lock:
+        return want.suggestions(conn)
+
+
+class SheetImport(BaseModel):
+    text: str = Field(description="CSV text, or cells copied from a spreadsheet (tab separated), with a header row")
+    dry_run: bool = False
+
+
+@app.post("/api/want/import")
+def want_import(body: SheetImport):
+    """Bulk add from a spreadsheet. Series are matched on Hardcover in the background."""
+    try:
+        parsed = want.parse_sheet(body.text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.dry_run:
+        return parsed
+    with lock:
+        res = want.import_rows(conn, parsed["rows"])
+    if res["added"]:
+        res["sync_started"] = start_sync(enrich=False, reason="what's next import")
+    return {**res, "mapped": parsed["mapped"], "ignored": parsed["ignored"]}
+
+
+# ------------------------------------------------------------------ Audiobookshelf ----
+def _abs_call(fn):
+    try:
+        return abs_job(fn)
+    except abs_.AbsError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/abs/status")
+def abs_status():
+    with lock:
+        return {"configured": bool(abs_.load_config()), "last_sync": db.get_setting(conn, "abs_last_sync"), **ABS_STATE,
+                "auto_sync_minutes": ABS_SYNC_MINUTES, "undoable": abs_.last_batch(conn)}
+
+
+@app.post("/api/abs/sync")
+def abs_sync():
+    """Refresh the local copy of your Audiobookshelf library and progress now."""
+    return _abs_call(abs_.sync)
+
+
+@app.get("/api/abs/library")
+def abs_library(library: str | None = None):
+    """Everything on Audiobookshelf by series: have, read, left, hours. library: id or name."""
+    with lock:
+        return abs_.library(conn, library or None)
+
+
+@app.get("/api/abs/finish")
+def abs_finish_preview(threshold: float = Query(abs_.DEFAULT_THRESHOLD, ge=.5, lt=1)):
+    """Books past the threshold that Audiobookshelf still lists as in progress. Changes nothing."""
+    return _abs_call(lambda c, client: abs_.finish_plan(c, client, threshold))
+
+
+class Finish(BaseModel):
+    threshold: float = Field(abs_.DEFAULT_THRESHOLD, ge=.5, lt=1)
+    item_ids: list[str] | None = Field(None, description="only these books; leave out for all past the threshold")
+
+
+@app.post("/api/abs/finish")
+def abs_finish(body: Finish):
+    """Mark books past the threshold as finished ON AUDIOBOOKSHELF. Undo with /api/abs/finish/undo."""
+    return _abs_call(lambda c, client: abs_.finish(c, client, body.threshold, body.item_ids))
+
+
+class Undo(BaseModel):
+    batch: str
+
+
+@app.post("/api/abs/finish/undo")
+def abs_undo(body: Undo):
+    return _abs_call(lambda c, client: abs_.undo_finish(c, client, body.batch))
+
+
+# -------------------------------------------------------------------------- summary ----
+@app.get("/api/hardcover/usage")
+def hardcover_usage(days: int = 30):
+    """Hardcover API calls per day, against our own daily cap."""
+    return hardcover.usage(days)
+
+
+@app.get("/api/summary")
+def summary():
+    """Compact overview for scripts and assistants: top picks, next volumes, listening backlog, sync health. No external calls."""
+    pick = ("id", "name", "author", "category", "desire", "status", "stage", "total_books", "read", "left", "downloaded", "is_complete", "next")
+    with lock:
+        wl, lib, r = want.listing(conn), abs_.library(conn), series.build_radar(conn)
+        want.flag_downloaded(conn, r["up_next"])
+        reading = [dict(b) for b in conn.execute("SELECT title, author FROM books WHERE removed = 0 AND exclusive_shelf = 'currently-reading'")]
+    active = [e for e in wl if e["status"] in ("want", "reading")]
+    return {"currently_reading": reading,
+            "whats_next": [{k: e[k] for k in pick} for e in active if e["stage"] != "caught_up"][:15],
+            "whats_next_counts": dict(Counter(e["stage"] for e in active)),
+            "continue_series": [{k: e[k] for k in ("series_name", "position_raw", "title", "author", "downloaded")} for e in r["up_next"][:15]],
+            "upcoming_releases": [{k: e[k] for k in ("series_name", "position_raw", "title", "release_date")} for e in r["upcoming"][:10]],
+            "audiobookshelf": {**lib["totals"], **abs_status()}, "hardcover": _meta()}
 
 
 @app.get("/healthz")

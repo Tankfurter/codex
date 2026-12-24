@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,8 +48,47 @@ class HardcoverError(RuntimeError):
     pass
 
 
+# ---- shared by every client in the process: response cache, call counter, rate limit ----------
+DAILY_LIMIT = int(os.environ.get("HARDCOVER_DAILY_LIMIT") or 1000)  # our own safety cap per UTC day, 0 = off
+PER_MINUTE = 50  # Hardcover allows 60; leave headroom
+DAY = 86400
+CACHE_DB = DATA_DIR / "hardcover_cache.db"  # disposable: deleting it only costs a few extra calls
+_net_lock = threading.Lock()
+_recent: deque[float] = deque()
+
+
+def _cache() -> sqlite3.Connection:
+    CACHE_DB.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(CACHE_DB, timeout=30)
+    c.execute("CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, body TEXT NOT NULL, stored REAL NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS calls (day TEXT PRIMARY KEY, n INTEGER NOT NULL, cached INTEGER NOT NULL DEFAULT 0)")
+    return c
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _count(column: str) -> None:
+    c = _cache()
+    with c:
+        c.execute("INSERT INTO calls (day, n) VALUES (?, 0) ON CONFLICT(day) DO NOTHING", (_today(),))
+        c.execute(f"UPDATE calls SET {column} = {column} + 1 WHERE day = ?", (_today(),))
+    c.close()
+
+
+def usage(days: int = 30) -> dict:
+    """API calls made per UTC day, and how many were answered from the cache instead."""
+    c = _cache()
+    rows = c.execute("SELECT day, n, cached FROM calls ORDER BY day DESC LIMIT ?", (days,)).fetchall()
+    c.close()
+    today = next((r for r in rows if r[0] == _today()), (_today(), 0, 0))
+    return {"today": today[1], "cached_today": today[2], "daily_limit": DAILY_LIMIT,
+            "days": [{"day": d, "calls": n, "cached": k} for d, n, k in rows]}
+
+
 class HardcoverClient:
-    """Rate-limited client. Hardcover allows 60 requests/minute."""
+    """Rate-limited, counted client. Every real request goes through query()."""
 
     def __init__(self, token: str | None = None, min_interval: float = 1.05):
         tok = token or load_token()
@@ -53,16 +97,44 @@ class HardcoverClient:
                                  "(get one at https://hardcover.app/account/api).")
         self.auth = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
         self.min_interval = min_interval
-        self._last = 0.0
         self.requests = 0
 
     def _throttle(self):
-        wait = self.min_interval - (time.monotonic() - self._last)
-        if wait > 0:
-            time.sleep(wait)
-        self._last = time.monotonic()
+        if DAILY_LIMIT and usage(1)["today"] >= DAILY_LIMIT:
+            raise HardcoverError(f"Daily Hardcover budget of {DAILY_LIMIT} calls used up; it resets at 00:00 UTC "
+                                 "(HARDCOVER_DAILY_LIMIT in .env)")
+        with _net_lock:  # one queue for all clients, so a sync and a search can't add up past the limit
+            now = time.monotonic()
+            while _recent and now - _recent[0] > 60:
+                _recent.popleft()
+            wait = self.min_interval - (now - _recent[-1]) if _recent else 0
+            if len(_recent) >= PER_MINUTE:
+                wait = max(wait, 60 - (now - _recent[0]))
+            if wait > 0:
+                time.sleep(wait)
+            _recent.append(time.monotonic())
+        _count("n")
 
-    def query(self, gql: str, variables: dict | None = None, retries: int = 4) -> dict[str, Any]:
+    def query(self, gql: str, variables: dict | None = None, retries: int = 4, ttl: float = 0) -> dict[str, Any]:
+        """Run a query. ttl > 0 answers from (and stores in) the on-disk cache for that many seconds."""
+        if not ttl:
+            return self._request(gql, variables, retries)
+        key = hashlib.sha256(json.dumps([" ".join(gql.split()), variables], sort_keys=True).encode()).hexdigest()
+        c = _cache()
+        row = c.execute("SELECT body FROM responses WHERE key = ? AND stored > ?", (key, time.time() - ttl)).fetchone()
+        c.close()
+        if row:
+            _count("cached")
+            return json.loads(row[0])
+        data = self._request(gql, variables, retries)
+        c = _cache()
+        with c:
+            c.execute("DELETE FROM responses WHERE stored < ?", (time.time() - 60 * DAY,))
+            c.execute("INSERT OR REPLACE INTO responses VALUES (?, ?, ?)", (key, json.dumps(data), time.time()))
+        c.close()
+        return data
+
+    def _request(self, gql: str, variables: dict | None, retries: int) -> dict[str, Any]:
         payload = json.dumps({"query": gql, "variables": variables or {}}).encode()
         last: Exception | None = None
         for attempt in range(retries):
@@ -95,7 +167,7 @@ class HardcoverClient:
     def _search(self, text: str, kind: str, per_page: int) -> list[dict]:
         data = self.query("""query($q: String!, $t: String!, $n: Int!) {
             search(query: $q, query_type: $t, per_page: $n, page: 1) { results } }""",
-                          {"q": text, "t": kind, "n": per_page})
+                          {"q": " ".join(text.split()), "t": kind, "n": per_page}, ttl=14 * DAY)
         hits = ((data.get("search") or {}).get("results") or {}).get("hits") or []
         return [h.get("document") or {} for h in hits if isinstance(h, dict)]
 
@@ -109,19 +181,22 @@ class HardcoverClient:
     def fetch_book_series_links(self, book_id: int) -> list[dict]:
         data = self.query("""query($id: Int!) { books(where: {id: {_eq: $id}}, limit: 1) {
             book_series { position series { id name slug books_count primary_books_count author { name } } } } }""",
-                          {"id": book_id})
+                          {"id": book_id}, ttl=30 * DAY)
         books = data.get("books") or []
         return books[0].get("book_series") or [] if books else []
 
-    def fetch_series_batch(self, ids: list[int]) -> list[dict]:
+    def fetch_series_batch(self, ids: list[int], tags: bool = False) -> list[dict]:
+        """Series with their books. tags adds each book's genre tags (bigger response, same single call)."""
         if not ids:
             return []
-        data = self.query("""query($ids: [Int!]!) { series(where: {id: {_in: $ids}}) {
+        q = """query($ids: [Int!]!) { series(where: {id: {_in: $ids}}) {
             id name slug books_count primary_books_count is_completed author { name }
             book_series(where: {book: {compilation: {_eq: false}, book_status_id: {_eq: 1}}},
                         order_by: {position: asc_nulls_last}) {
-              position details book { id title slug release_date release_year users_count } } } }""",
-                          {"ids": ids})
+              position details book { id title slug release_date release_year users_count } } } }"""
+        if tags:
+            q = q.replace("release_year users_count }", "release_year users_count cached_tags }")
+        data = self.query(q, {"ids": ids})
         return data.get("series") or []
 
     # ---- book enrichment -------------------------------------------------------------

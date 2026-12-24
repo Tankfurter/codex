@@ -261,7 +261,7 @@ function syncBar(meta, extra = "") {
   return `<div class="toolbar">
     <button class="btn primary" data-act="sync" ${j.running ? "disabled" : ""}>${j.running ? "Syncing…" : "Sync Hardcover"}</button>
     <button class="btn" data-act="sync-retry" ${j.running ? "disabled" : ""} title="Also retry series that couldn't be matched">Retry unmatched</button>
-    <span class="small muted">${j.running ? esc(j.message) : esc(last)}${meta.auto_sync_hours && !j.running ? ` · auto every ${meta.auto_sync_hours} h` : ""}</span>
+    <span class="small muted">${j.running ? esc(j.message) : esc(last)}${meta.auto_sync_hours && !j.running ? ` · auto every ${meta.auto_sync_hours} h` : ""}${j.running ? "" : ` · ${fmt(meta.usage.today)} Hardcover calls today`}</span>
     ${j.last_error && !j.running ? `<span class="small" style="color:var(--neg)">${esc(j.last_error)}</span>` : ""}
     <span class="spacer"></span>${extra}</div>`;
 }
@@ -303,6 +303,7 @@ async function findCandidates(el) {
 }
 
 async function refreshRadar() {
+  WANT = null;  // linking a series changes the what's-next list too
   RADAR = await (await fetch(`/api/radar${showExtras ? "?extras=1" : ""}`)).json();
   await render();
 }
@@ -354,7 +355,7 @@ function radarTable() {
     return listTable(rows, [
       { h: "Series", f: r => `<b>${hcSeries(r.series_slug, esc(r.series_name))}</b><div class="sub">${esc(r.author)}${r.highest_read ? ` · read thru #${r.highest_read}` : ""}</div>` },
       { h: "#", f: r => esc(r.position_raw) },
-      { h: "Title", f: r => `${hcBook(r.book_slug, esc(r.title))}${r.is_next ? ` <span class="pill next">next</span>` : ""}${r.on_to_read ? ` <span class="pill">to-read</span>` : ""}${!r.is_main_entry ? ` <span class="pill">extra</span>` : ""}${r.is_new ? ` <span class="pill new">new</span>` : ""}` },
+      { h: "Title", f: r => `${hcBook(r.book_slug, esc(r.title))}${r.is_next ? ` <span class="pill next">next</span>` : ""}${r.on_to_read ? ` <span class="pill">to-read</span>` : ""}${r.downloaded ? ` <span class="pill new">downloaded</span>` : ""}${!r.is_main_entry ? ` <span class="pill">extra</span>` : ""}${r.is_new ? ` <span class="pill new">new</span>` : ""}` },
       { h: "Release", num: true, f: r => `${r.release_date || r.release_year || "TBA"}${v === "upcoming" && r.release_date ? `<div class="sub">${daysUntil(r.release_date)}</div>` : ""}` },
       { h: "", f: r => `<span class="row-actions"><button class="mini" data-act="skip" data-id="${r.release_id}" title="Hide this book">Skip</button><button class="mini" data-act="mute" data-id="${r.series_id}" title="Stop tracking this series">Mute series</button></span>` },
     ]);
@@ -1096,12 +1097,13 @@ document.addEventListener("click", e => {
   const dir = th.dataset.dir === "asc" ? "desc" : "asc";
   table.querySelectorAll("th[data-dir]").forEach(h => { delete h.dataset.dir; });
   th.dataset.dir = dir;
-  const rows = [...tbody.rows];
+  const rows = [...tbody.rows].filter(r => !r.classList.contains("detail"));
+  const detail = new Map(rows.map(r => [r, r.nextElementSibling?.classList.contains("detail") ? r.nextElementSibling : null]));
   const vals = new Map(rows.map(r => [r, cellValue(r.cells[col])]));
   rows.sort((a, b) => { const va = vals.get(a), vb = vals.get(b);
     if (va == null || vb == null) return cmp(va, vb);  // blanks always last
     return dir === "asc" ? cmp(va, vb) : cmp(vb, va); });
-  tbody.append(...rows);
+  tbody.append(...rows.flatMap(r => detail.get(r) ? [r, detail.get(r)] : [r]));  // opened details stay under their row
 });
 
 // ================================================== push to Hardcover ======
@@ -1250,6 +1252,7 @@ async function load() {
   const [s, r] = await Promise.all([fetch("/api/stats").then(x => x.json()), fetch(`/api/radar${showExtras ? "?extras=1" : ""}`).then(x => x.json()).catch(() => null)]);
   S = s; RADAR = r;
   IMPORTS = null; BOOKS = null; DATES = null;
+  WANT = SUGGEST = ABS = ABS_STATUS = null;  // next.js
   DISCOVER = RADAR?.meta?.has_token ? await fetch("/api/discover").then(x => x.json()).catch(() => null) : null;
   if (RADAR?.meta?.job?.running && !syncTimer) pollSync();
   const li = S.last_import;
@@ -1282,5 +1285,3 @@ addEventListener("dragenter", e => { if (e.dataTransfer?.types.includes("Files")
 addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("#drop").hidden = true; } });
 addEventListener("dragover", e => e.preventDefault());
 addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; $("#drop").hidden = true; upload(e.dataTransfer.files[0]); });
-
-load();

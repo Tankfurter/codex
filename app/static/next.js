@@ -1,0 +1,352 @@
+/* What's next (want-to-read list) and Audiobooks (Audiobookshelf) tabs. Uses the helpers and card() from app.js. */
+"use strict";
+
+TABS.splice(1, 0, ["next", "What's next"], ["audio", "Audiobooks"]);
+
+let WANT = null, SUGGEST = null, ABS = null, ABS_STATUS = null, FINISH = null;  // fetched on demand, cleared by load()
+let wantView = "active", wantQ = "", wantOpen = new Set(), found = null, sheetPreview = null;
+let absQ = "", absView = "unread", absOpen = new Set(), finishPct = 85;
+let absLib = localStorage.getItem("absLib") || "";
+
+async function api(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : Array.isArray(j.detail) ? j.detail.map(d => d.msg).join("; ") : r.statusText);
+  return j;
+}
+const num = p => p == null ? "?" : `#${+p}`;
+const hrs = h => h >= 100 ? `${fmt(Math.round(h))} h` : `${h} h`;
+const pill = (text, color) => `<span class="pill" ${color ? `style="background:color-mix(in srgb, var(--${color}) 22%, transparent)"` : ""}>${text}</span>`;
+const STAGE = {
+  ready: ["ready to binge", "s3", "Every unread book that's out is downloaded"], partial: ["can start", "s1", "The next book is downloaded, but not all of them"],
+  needed: ["need to download", "s2", "The next book isn't on Audiobookshelf"], caught_up: ["nothing left to read", "s7", "You've read everything that's out"],
+  unknown: ["looking up…", "s4", "No book list from Hardcover yet"],
+};
+const STATUS = { want: "Want to read", reading: "Reading", done: "Done", dropped: "Dropped" };
+const isActive = e => e.status === "want" || e.status === "reading";
+const VIEWS = {
+  active: ["On the list", isActive, "want to read or reading"],
+  ready: ["Ready to start", e => isActive(e) && (e.stage === "ready" || e.stage === "partial"), "next book is downloaded"],
+  needed: ["Need downloads", e => isActive(e) && e.missing.length > 0, "missing one or more books"],
+  finished: ["Done & dropped", e => !isActive(e), "kept for reference"],
+};
+
+const loadWant = async (fresh = false) => (WANT = !fresh && WANT || await api("GET", "/api/want"));
+async function refreshWant() {
+  await loadWant(true);
+  const t = $("#want-tiles"), l = $("#want-table");
+  if (t) t.innerHTML = wantTiles();
+  if (l) l.innerHTML = wantTable();
+}
+
+// ----------------------------------------------------------- what's next -----
+function wantTiles() {
+  return Object.entries(VIEWS).map(([k, [label, f, note]]) => `<button class="tile tile-btn ${wantView === k ? "on" : ""}" data-wview="${k}">
+    <div class="label">${label}</div><div class="value">${WANT.filter(f).length}</div><div class="note">${note}</div></button>`).join("");
+}
+card({
+  tab: "next", span: 12, plain: true,
+  async html() { await loadWant(); return `<div class="tiles" id="want-tiles">${wantTiles()}</div>`; },
+  after(el) { el.addEventListener("click", e => { const b = e.target.closest("[data-wview]"); if (b) { wantView = b.dataset.wview; refreshWantLocal(); } }); },
+});
+function refreshWantLocal() { $("#want-tiles").innerHTML = wantTiles(); $("#want-table").innerHTML = wantTable(); }
+
+card({
+  tab: "next", span: 12, title: "Add to the list", sub: "Series you already track or own are found instantly. Hardcover is only asked when you press the button.",
+  html: () => `<form id="want-add" class="toolbar"><input class="search" id="wa-q" placeholder="Series or book name" aria-label="Series or book name" autocomplete="off" required>
+      <input class="search slim" id="wa-a" placeholder="Author (optional)" aria-label="Author" autocomplete="off">
+      <label class="small">Desire <select id="wa-d">${[5, 4, 3, 2, 1].map(n => `<option ${n === 3 ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <button class="btn primary">Search Hardcover</button>
+      <button class="btn" type="button" data-w="manual" data-kind="series" title="Add as typed; it's matched on Hardcover in the background">Add series as typed</button>
+      <button class="btn" type="button" data-w="manual" data-kind="book" title="A standalone book, no series lookup">Add single book</button></form>
+    <div id="want-found"></div>`,
+  after(el) {
+    let timer, seq = 0;
+    const draw = () => {
+      const q = $("#wa-q", el).value.trim(), box = $("#want-found", el);
+      if (!found || !q) { box.innerHTML = ""; return; }
+      const taken = new Set(found.local.map(r => r.hardcover_series_id).filter(Boolean));
+      const row = (r, i, src) => `<div class="cand"><b>${hcSeries(r.slug, esc(r.name))}</b> <span class="small muted">${esc(r.author || "unknown author")}${r.books ? ` · ${r.books} books` : ""}${r.source ? ` · ${esc(r.source)}` : ""}</span>
+        ${r.listed ? `<span class="pill">on your list</span>` : `<button class="mini" type="button" data-w="pick" data-src="${src}" data-i="${i}">Add</button>`}</div>`;
+      const hc = found.hardcover?.map((r, i) => taken.has(r.id) ? "" : row(r, i, "hardcover")).join("");
+      box.innerHTML = found.local.map((r, i) => row(r, i, "local")).join("")
+        + (found.busy ? `<div class="small muted">Searching Hardcover…</div>` : found.error ? `<div class="small" style="color:var(--neg)">${esc(found.error)}</div>`
+          : found.hardcover ? (hc || `<div class="small muted">Nothing else on Hardcover. You can still add it as typed.</div>`) : "");
+    };
+    const local = async () => {
+      const q = $("#wa-q", el).value.trim(), n = ++seq;
+      if (q.length < 2) { found = null; return draw(); }
+      const r = await api("GET", `/api/want/search?q=${encodeURIComponent(q)}`);
+      if (n === seq) { found = r; draw(); }
+    };
+    $("#wa-q", el).addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(local, 250); });
+    $("#want-add", el).addEventListener("submit", async e => {
+      e.preventDefault(); clearTimeout(timer);
+      const n = ++seq, q = $("#wa-q", el).value.trim();
+      found = { local: found?.local || [], busy: true }; draw();
+      let r;
+      try { r = await api("GET", `/api/want/search?hardcover=true&q=${encodeURIComponent(q)}&author=${encodeURIComponent($("#wa-a", el).value.trim())}`); }
+      catch (err) { r = { local: found.local, error: err.message }; }
+      if (n === seq) { found = r; draw(); }
+    });
+  },
+});
+
+function heat(e) {
+  return `<span class="desire" role="group" aria-label="Desire to read">${[1, 2, 3, 4, 5].map(n => `<button class="${n <= e.desire ? "on" : ""}" data-w="desire" data-id="${e.id}" data-n="${n}" title="Desire ${n} of 5" aria-label="Desire ${n} of 5"></button>`).join("")}</span>`;
+}
+function bookMeter(e) {
+  if (!e.total_books) return `<span class="small muted">${e.downloaded ? `${e.downloaded} downloaded` : "no book list yet"}</span>`;
+  const pct = n => n / e.total_books * 100;
+  return `<div class="meter stacked"><div style="width:${pct(e.read)}%;background:var(--s1)"></div><div style="width:${pct(e.ready)}%;background:var(--s3)"></div></div>
+    <span class="small muted">${e.read} of ${e.total_books} read · ${e.left} left${e.announced ? ` · ${e.announced} announced` : ""}</span>`;
+}
+function wantTable() {
+  const q = wantQ.toLowerCase();
+  const rows = WANT.filter(VIEWS[wantView][1]).filter(e => `${e.name} ${e.author} ${e.category || ""} ${e.notes || ""}`.toLowerCase().includes(q));
+  if (!rows.length) return `<div class="empty">${WANT.length ? "Nothing matches this view." : "Your list is empty. Add a series above, pick from the suggestions, or paste your spreadsheet below."}</div>`;
+  return `<datalist id="cats">${[...new Set(WANT.map(e => e.category).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("")}</datalist>
+  <div class="table-wrap tall"><table class="want"><thead><tr><th>Desire</th><th>Series</th><th>Category</th><th>Books</th><th>Audiobooks</th><th>Series complete</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map(e => {
+    const st = STAGE[e.stage], open = wantOpen.has(e.id), unmatched = e.kind === "series" && e.match_status === "unmatched";
+    return `<tr><td data-v="${e.desire}">${heat(e)}</td>
+      <td><button class="disclose" data-w="open" data-id="${e.id}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${hcSeries(e.hardcover_slug, esc(e.name))}</b>${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
+        <div class="sub">${esc(e.author || "unknown author")}</div>${e.notes ? `<div class="small">${esc(e.notes)}</div>` : ""}</td>
+      <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
+      <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
+      <td data-v="${e.ready}">${unmatched ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
+      <td data-v="${e.is_complete == null ? "" : +e.is_complete}"><select class="cell" data-wf="is_complete" data-id="${e.id}" aria-label="Series complete">
+        <option value="" ${e.is_complete_overridden ? "" : "selected"}>${e.is_complete_overridden ? "Ask Hardcover" : e.is_complete == null ? "Unknown" : e.is_complete ? "Complete (auto)" : "Ongoing (auto)"}</option>
+        <option value="true" ${e.is_complete_overridden && e.is_complete ? "selected" : ""}>Complete</option><option value="false" ${e.is_complete_overridden && !e.is_complete ? "selected" : ""}>Ongoing</option></select></td>
+      <td data-v="${e.status}"><select class="cell" data-wf="status" data-id="${e.id}" aria-label="Status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? "selected" : ""}>${v}</option>`).join("")}</select></td>
+      <td><span class="row-actions">${e.status !== "done" ? `<button class="mini" data-w="done" data-id="${e.id}">Done</button>` : ""}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>
+      ${open ? `<tr class="detail"><td></td><td colspan="7">${wantDetail(e, unmatched)}</td></tr>` : ""}`;
+  }).join("")}</tbody></table></div>
+  <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
+}
+function wantDetail(e, unmatched) {
+  const link = e.series_id && (unmatched || e.match_status !== "pending") ? `<details ${unmatched ? "open" : ""}><summary class="small muted">${unmatched ? "Pick the right series on Hardcover" : "Wrong series? Change the Hardcover link"}</summary>
+    <div class="linker"><input id="q-${e.series_id}" class="search slim" value="${esc(e.name)}" aria-label="Search Hardcover"><button class="mini" data-act="find" data-id="${e.series_id}">Find on Hardcover</button><div id="cand-${e.series_id}"></div></div></details>` : "";
+  return `${e.books.length ? `<div class="vol-list">${e.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position)}</span> ${hcBook(b.slug, esc(b.title))}
+      ${b.read ? pill("read", "s1") : !b.released ? pill(`out ${esc(b.release_date || "TBA")}`, "s4") : b.downloaded ? pill(b.progress > 0 ? `${Math.round(b.progress * 100)}% listened` : "downloaded", "s3") : pill("not downloaded")}</div>`).join("")}</div>` : `<p class="small muted">No books known yet.</p>`}
+    ${e.unmatched_files.length ? `<p class="small muted">Also on Audiobookshelf, not matched to a numbered book: ${e.unmatched_files.map(esc).join(", ")}</p>` : ""}
+    <div class="toolbar"><input class="search" value="${esc(e.notes || "")}" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}"></div>${link}`;
+}
+card({
+  tab: "next", span: 12, title: "What's next", sub: "Sorted by desire, then by how ready it is. Click a column to re-sort, or the arrow to see each book.",
+  async html() { await loadWant(); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Filter by name, author, category, note" aria-label="Filter the list" value="${esc(wantQ)}"></div><div id="want-table">${wantTable()}</div>`; },
+  after(el) {
+    $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; $("#want-table").innerHTML = wantTable(); });
+    if (WANT?.some(e => e.match_status === "pending") && RADAR?.meta?.job?.running && !syncTimer) pollSync();
+  },
+});
+card({
+  tab: "next", span: 7, title: "Suggestions", sub: "Downloaded or on your Goodreads to-read shelf, not started, not on the list",
+  async html() {
+    SUGGEST ??= await api("GET", "/api/want/suggestions");
+    await loadAbs();
+    const main = ABS.libraries.find(l => l.id === absLib)?.name || (absLib === "all" ? null : ABS.libraries[0]?.name);
+    const rows = SUGGEST.map((s, i) => ({ ...s, i })).filter(s => !s.library || !main || s.library === main);
+    return listTable(rows, [
+      { h: "Series", f: s => `<b>${esc(s.name)}</b><div class="sub">${esc(s.author)}</div>` },
+      { h: "Downloaded", num: true, f: s => s.downloaded ? `${s.downloaded}<div class="sub">${hrs(s.hours)}</div>` : "—" },
+      { h: "To-read shelf", num: true, f: s => s.to_read_shelf || "—" },
+      { h: "", f: s => `<button class="mini" data-w="suggest" data-i="${s.i}">Add</button>` },
+    ]);
+  },
+});
+card({
+  tab: "next", span: 5, title: "Bring in your spreadsheet", sub: "Copy the cells from Google Sheets, header row included, and paste them here. CSV works too.",
+  html: () => `<textarea id="sheet" class="search" rows="6" style="max-width:none" aria-label="Spreadsheet cells" placeholder="Series	Author	Books	Category	Complete"></textarea>
+    <div class="toolbar" style="margin-top:8px"><button class="btn" data-w="sheet-preview">Check it</button><span id="sheet-go"></span></div><div id="sheet-out" class="small"></div>
+    <p class="small muted">Understands columns for series, author, number of books, category, complete, desire or priority, status and notes. Downloaded counts aren't imported, because they come live from Audiobookshelf.</p>`,
+});
+
+async function wantAct(el) {
+  const a = el.dataset.w, id = +el.dataset.id;
+  const added = async (body, extra = "") => {
+    const e = await api("POST", "/api/want", { desire: +$("#wa-d").value, ...body });
+    found = null; SUGGEST = null; $("#wa-q").value = ""; $("#wa-a").value = "";
+    toast(`Added ${e.name}.${e.match_status === "pending" ? " Looking it up on Hardcover in the background." : ""}${extra}`);
+    WANT = null;
+    if (e.match_status === "pending") pollSync();
+    await render();
+  };
+  try {
+    if (a === "open") { wantOpen.has(id) ? wantOpen.delete(id) : wantOpen.add(id); $("#want-table").innerHTML = wantTable(); return; }
+    if (a === "pick") {
+      const r = found[el.dataset.src][+el.dataset.i];
+      el.disabled = true; el.textContent = "Adding…";
+      return await added({ name: r.name, author: r.author || "", hardcover_series_id: r.hardcover_series_id ?? (el.dataset.src === "hardcover" ? r.id : null) });
+    }
+    if (a === "manual") {
+      const name = $("#wa-q").value.trim();
+      if (!name) return $("#wa-q").focus();
+      return await added({ name, author: $("#wa-a").value.trim(), kind: el.dataset.kind });
+    }
+    if (a === "suggest") { const s = SUGGEST[+el.dataset.i]; el.disabled = true; return await added({ name: s.name, author: s.author, desire: 3 }); }
+    if (a === "desire") await api("PATCH", `/api/want/${id}`, { desire: +el.dataset.n });
+    if (a === "done") await api("PATCH", `/api/want/${id}`, { status: "done" });
+    if (a === "remove") {
+      const e = WANT.find(x => x.id === id);
+      if (!confirm(`Remove ${e.name} from your list?`)) return;
+      await api("DELETE", `/api/want/${id}`); SUGGEST = null;
+    }
+    if (a === "sheet-preview") {
+      const r = await api("POST", "/api/want/import", { text: $("#sheet").value, dry_run: true });
+      sheetPreview = $("#sheet").value;
+      $("#sheet-out").innerHTML = `<p><b>${r.rows.length}</b> rows. Using: ${Object.entries(r.mapped).map(([f, h]) => `${esc(h)} → ${esc(f.replaceAll("_", " "))}`).join(", ")}.${r.ignored.length ? ` Ignoring: ${r.ignored.map(esc).join(", ")}.` : ""}</p>
+        <p class="muted">${r.rows.slice(0, 5).map(x => esc([x.name, x.author, x.category, x.total_books && `${x.total_books} books`].filter(Boolean).join(" · "))).join("<br>")}${r.rows.length > 5 ? "<br>…" : ""}</p>`;
+      $("#sheet-go").innerHTML = `<button class="btn primary" data-w="sheet-import">Add ${r.rows.length} rows</button>`;
+      return;
+    }
+    if (a === "sheet-import") {
+      const r = await api("POST", "/api/want/import", { text: sheetPreview });
+      toast(`Added ${r.added.length}${r.already_listed.length ? `, ${r.already_listed.length} already listed` : ""}.${r.sync_started ? " Matching on Hardcover in the background." : ""}`, 8000);
+      WANT = SUGGEST = null;
+      if (r.sync_started) pollSync();
+      return await render();
+    }
+    await refreshWant();
+  } catch (e) { toast(e.message, 8000); if (el.disabled) { el.disabled = false; el.textContent = "Add"; } }
+}
+document.addEventListener("click", e => { const b = e.target.closest("[data-w]"); if (b) wantAct(b); });
+document.addEventListener("change", async e => {
+  const f = e.target.dataset?.wf;
+  if (!f) return;
+  const v = e.target.value.trim();
+  try { await api("PATCH", `/api/want/${e.target.dataset.id}`, { [f]: f === "is_complete" ? (v === "" ? null : v === "true") : v || null }); }
+  catch (err) { toast(err.message, 8000); }
+  await refreshWant();
+});
+
+// ------------------------------------------------------------ audiobooks -----
+async function loadAbs() {
+  ABS ??= await api("GET", "/api/abs/library");
+  ABS_STATUS ??= await api("GET", "/api/abs/status");
+}
+const inLib = x => { const l = ABS.libraries.find(l => l.id === absLib); return !l || x.library === l.name; };
+const when = ms => ms ? new Date(ms).toISOString().slice(0, 10) : "—";
+async function absReload() { ABS = ABS_STATUS = WANT = SUGGEST = null; await render(); }
+
+card({
+  tab: "audio", span: 12, plain: true,
+  async html() {
+    await loadAbs();
+    if (!ABS_STATUS.configured) return `<div class="toolbar"><span class="muted">Audiobookshelf isn't connected. Add <code>ABS_URL</code> and <code>ABS_API_TOKEN</code> to <code>.env</code> and restart.</span></div>`;
+    const every = [...ABS.standalone, ...ABS.series.flatMap(g => g.books)].filter(inLib), sum = f => every.reduce((n, b) => n + f(b), 0);
+    const t = (l, v, n) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="note">${n}</div></div>`;
+    const unread = sum(b => !b.read);
+    return `<div class="toolbar"><button class="btn primary" id="abs-sync">Refresh from Audiobookshelf</button>
+        <span class="small muted">${ABS_STATUS.last_sync ? `last refreshed ${ABS_STATUS.last_sync.replace("T", " ").slice(0, 16)} UTC` : "never refreshed"}${ABS_STATUS.auto_sync_minutes ? ` · auto every ${ABS_STATUS.auto_sync_minutes} min` : ""}</span>
+        ${ABS_STATUS.last_error ? `<span class="small" style="color:var(--neg)">${esc(ABS_STATUS.last_error)}</span>` : ""}<span class="spacer"></span>
+        <label class="small">Library <select id="abs-lib"><option value="all">All libraries</option>${ABS.libraries.map(l => `<option value="${esc(l.id)}" ${l.id === absLib ? "selected" : ""}>${esc(l.name)} (${fmt(l.items)})</option>`).join("")}</select></label></div>
+      <div class="tiles" style="margin-top:12px">${t("Audiobooks", fmt(every.length), `${fmt(ABS.series.filter(inLib).length)} series`)}
+        ${t("Read", fmt(every.length - unread), `${fmt(sum(b => b.read && !b.finished))} known only from Goodreads`)}
+        ${t("Unread", fmt(unread), `${fmt(sum(b => !b.read && b.progress > 0))} in progress`)}
+        ${t("Unread hours", fmt(Math.round(sum(b => b.hours_left))), `of ${fmt(Math.round(sum(b => b.hours)))} h in total`)}</div>`;
+  },
+  after(el) {
+    $("#abs-lib", el)?.addEventListener("change", e => { absLib = e.target.value; localStorage.setItem("absLib", absLib); render(); });
+    $("#abs-sync", el)?.addEventListener("click", async e => {
+      e.target.disabled = true; e.target.textContent = "Refreshing…";
+      try { const r = await api("POST", "/api/abs/sync"); toast(`Read ${fmt(r.items)} audiobooks.`); FINISH = null; } catch (err) { toast(err.message, 8000); }
+      await absReload();
+    });
+  },
+});
+
+card({
+  tab: "audio", span: 12, title: "Clear out “Continue listening”",
+  sub: "Marks nearly finished books as finished on Audiobookshelf, dated to when you last played them. You can undo it.",
+  async html() {
+    await loadAbs();
+    if (!ABS_STATUS.configured) return `<div class="empty">Needs Audiobookshelf</div>`;
+    const u = ABS_STATUS.undoable;
+    const undo = u ? `<button class="btn" id="fin-undo" data-batch="${esc(u.batch)}">Undo the last ${u.books} (${esc(u.applied_at.slice(0, 10))})</button>` : "";
+    try { FINISH ??= await api("GET", `/api/abs/finish?threshold=${finishPct / 100}`); }
+    catch (e) { return `<div class="toolbar"><span style="color:var(--neg)">${esc(e.message)}</span>${undo}</div>`; }
+    const n = FINISH.length;
+    return `<div class="toolbar"><button class="btn primary" id="fin-go" ${n ? "" : "disabled"}>Mark <span id="fin-n">${n}</span> as finished</button>
+        <label class="small">more than <input type="number" id="fin-pct" class="search slim id" style="width:64px" min="50" max="99" value="${finishPct}"> % listened</label>${undo}</div>
+      ${n ? `<div class="table-wrap" style="max-height:340px"><table><thead><tr><th><input type="checkbox" id="fin-all" checked aria-label="Select all"></th><th>Book</th><th class="num">Listened</th><th class="num">Left</th><th class="num">Last played</th></tr></thead><tbody>
+        ${FINISH.map(b => `<tr><td><input type="checkbox" class="fin-cb" value="${esc(b.item_id)}" checked aria-label="Select ${esc(b.title)}"></td><td>${titleCell(b)}</td>
+          <td class="num">${(b.progress * 100).toFixed(1)}%</td><td class="num" data-v="${b.minutes_left}">${b.minutes_left} min</td>
+          <td class="num">${when(b.last_played)}${Date.now() - b.last_played < 3 * 864e5 && b.minutes_left > 10 ? `<div class="sub">still listening?</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Nothing over ${finishPct}% is waiting to be finished.</div>`}`;
+  },
+  after(el) {
+    const picked = () => [...el.querySelectorAll(".fin-cb:checked")].map(c => c.value);
+    $("#fin-all", el)?.addEventListener("change", e => el.querySelectorAll(".fin-cb").forEach(c => (c.checked = e.target.checked)));
+    el.addEventListener("change", e => { if (e.target.matches(".fin-cb, #fin-all")) { const n = picked().length; $("#fin-n", el).textContent = n; $("#fin-go", el).disabled = !n; } });
+    $("#fin-pct", el)?.addEventListener("change", e => { finishPct = Math.max(50, Math.min(99, +e.target.value || 85)); FINISH = null; render(); });
+    $("#fin-go", el)?.addEventListener("click", async e => {
+      const ids = picked();
+      if (!ids.length || !confirm(`Mark ${ids.length} books as finished on Audiobookshelf?`)) return;
+      e.target.disabled = true;
+      try {
+        const r = await api("POST", "/api/abs/finish", { threshold: finishPct / 100, item_ids: ids });
+        toast(`Marked ${r.finished.length} as finished.${r.failed.length ? ` ${r.failed.length} couldn't be updated.` : ""}`, 8000);
+      } catch (err) { toast(err.message, 8000); }
+      FINISH = null; await absReload();
+    });
+    $("#fin-undo", el)?.addEventListener("click", async e => {
+      if (!confirm("Put those books back to in progress, at the positions they had?")) return;
+      try { const r = await api("POST", "/api/abs/finish/undo", { batch: e.target.dataset.batch }); toast(`Restored ${r.restored} books.`); } catch (err) { toast(err.message, 8000); }
+      FINISH = null; await absReload();
+    });
+  },
+});
+
+const ABS_VIEWS = { unread: ["Unread left", g => g.left > 0], started: ["Started", g => g.left > 0 && (g.read > 0 || g.listening > 0)], fresh: ["Not started", g => !g.read && !g.listening], read: ["All read", g => !g.left], all: ["Everything", () => true] };
+function absTable() {
+  const q = absQ.toLowerCase(), hit = s => s.toLowerCase().includes(q);
+  const listed = new Set((WANT || []).flatMap(e => [e.name, e.hardcover_name]).filter(Boolean).map(s => s.toLowerCase()));
+  const rows = ABS.series.map((g, i) => ({ ...g, i })).filter(g => inLib(g) && ABS_VIEWS[absView][1](g) && (hit(`${g.name} ${g.author}`) || g.books.some(b => hit(b.title))));
+  if (!rows.length) return `<div class="empty">No series here.</div>`;
+  return `<div class="table-wrap tall"><table><thead><tr><th>Series</th><th>Progress</th><th class="num">Left</th><th class="num">Hours left</th><th class="num">Downloaded</th><th class="num">Last played</th><th></th></tr></thead><tbody>
+    ${rows.map(g => { const open = absOpen.has(g.i);
+      return `<tr><td><button class="disclose" data-abs-open="${g.i}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${esc(g.name)}</b>${g.is_complete ? ` <span class="pill">complete</span>` : ""}<div class="sub">${esc(g.author)}</div></td>
+        <td style="min-width:150px" data-v="${g.read / g.have}"><div class="meter thin"><div style="width:${g.read / g.have * 100}%"></div></div><span class="small muted">${g.read} of ${g.have} read${g.listening ? ` · ${g.listening} in progress` : ""}</span></td>
+        <td class="num">${g.left}</td><td class="num" data-v="${g.hours_left}">${hrs(g.hours_left)}</td>
+        <td class="num" data-v="${g.have}">${g.have}${g.released ? `<div class="sub">of ${g.released} released</div>` : ""}</td><td class="num">${when(g.last_played)}</td>
+        <td>${listed.has(g.name.toLowerCase()) ? `<span class="pill">on your list</span>` : g.left ? `<button class="mini" data-abs-add="${g.i}">Add to list</button>` : ""}</td></tr>
+        ${open ? `<tr class="detail"><td colspan="7"><div class="vol-list">${g.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position) + (b.position_end > b.position ? `–${b.position_end}` : "")}</span> ${esc(b.title)} <span class="small muted">${hrs(b.hours)}</span>
+          ${b.read ? pill(b.finished ? "finished" : "read on Goodreads", "s1") : b.progress > 0 ? pill(`${Math.round(b.progress * 100)}% listened`, "s2") : ""}</div>`).join("")}</div></td></tr>` : ""}`; }).join("")}
+  </tbody></table></div>`;
+}
+card({
+  tab: "audio", span: 12, title: "Your audiobook series", sub: "What you own, what you've read there or on Goodreads, and how much is left",
+  async html() {
+    await loadAbs(); await loadWant();
+    return `<div class="toolbar"><input class="search" id="abs-q" placeholder="Filter by series, author, title" aria-label="Filter series" value="${esc(absQ)}">
+      <select id="abs-view" class="search slim" aria-label="Show">${Object.entries(ABS_VIEWS).map(([k, [l]]) => `<option value="${k}" ${k === absView ? "selected" : ""}>${l}</option>`).join("")}</select></div><div id="abs-table">${absTable()}</div>`;
+  },
+  after(el) {
+    const draw = () => ($("#abs-table").innerHTML = absTable());
+    $("#abs-q", el)?.addEventListener("input", e => { absQ = e.target.value; draw(); });
+    $("#abs-view", el)?.addEventListener("change", e => { absView = e.target.value; draw(); });
+    el.addEventListener("click", async e => {
+      const o = e.target.closest("[data-abs-open]"), a = e.target.closest("[data-abs-add]");
+      if (o) { const i = +o.dataset.absOpen; absOpen.has(i) ? absOpen.delete(i) : absOpen.add(i); draw(); }
+      if (a) {
+        const g = ABS.series[+a.dataset.absAdd]; a.disabled = true;
+        try { const r = await api("POST", "/api/want", { name: g.name, author: g.author }); toast(`Added ${r.name} to What's next.`); if (r.match_status === "pending") pollSync(); }
+        catch (err) { toast(err.message, 8000); }
+        SUGGEST = null; await loadWant(true); draw();
+      }
+    });
+  },
+});
+card({
+  tab: "audio", span: 12, title: "Not in a series", sub: "Standalone audiobooks, or files whose series isn't filled in on Audiobookshelf",
+  async html() {
+    await loadAbs();
+    return listTable(ABS.standalone.filter(inLib), [
+      { h: "Book", f: titleCell }, { h: "Length", num: true, f: b => hrs(b.hours) }, { h: "Added", num: true, f: b => when(b.added_at) },
+      { h: "Status", f: b => b.read ? pill(b.finished ? "finished" : "read on Goodreads", "s1") : b.progress > 0 ? pill(`${Math.round(b.progress * 100)}% listened`, "s2") : pill("unread") },
+    ]);
+  },
+});
+
+load();
