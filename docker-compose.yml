@@ -1,0 +1,12 @@
+services:
+  bookstats:
+    build: .
+    container_name: bookstats
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env            # HARDCOVER_API_KEY=...  (optional: AUTO_SYNC_HOURS=24, 0 = off)
+    volumes:
+      # SQLite database, inbox/ for drop-in CSV imports, exports/ archive
+      - ./data:/data
+    restart: unless-stopped

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shelflife · Bookstats</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='6' width='6' height='22' rx='1.5' fill='%232a78d6'/><rect x='12' y='3' width='5' height='25' rx='1.5' fill='%23eb6834'/><rect x='19' y='9' width='8' height='19' rx='1.5' fill='%231baf7a' transform='rotate(-8 23 18)'/></svg>">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/echarts.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="6" width="6" height="22" rx="1.5" fill="var(--s1)"/><rect x="12" y="3" width="5" height="25" rx="1.5" fill="var(--s2)"/><rect x="19" y="9" width="8" height="19" rx="1.5" fill="var(--s3)" transform="rotate(-8 23 18)"/></svg>
+    <span>Shelflife</span>
+  </div>
+  <nav id="tabs" role="tablist"></nav>
+  <div class="actions">
+    <span id="sync-state" class="muted small"></span>
+    <span id="last-import" class="muted small"></span>
+    <button id="theme" class="ghost" title="Theme: system">Auto</button>
+    <label class="btn primary" for="file-input">Import CSV</label>
+    <input id="file-input" type="file" accept=".csv,text/csv" hidden>
+  </div>
+</header>
+
+<main id="main"></main>
+
+<div id="toast" role="status" hidden></div>
+<div id="drop" hidden><div>Drop your Goodreads export to import it</div></div>
+<div id="tip" hidden></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
