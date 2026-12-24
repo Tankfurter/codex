@@ -211,3 +211,20 @@ def test_batched_matching_saves_calls(conn):
         want.add(conn, f"S{i}", "X")
     assert series.match_series(conn, Client(), report=lambda m: None) == (1, 6)
     assert [len(c) for c in calls] == [5, 2, 5, 1]
+
+
+def test_connect_errors_name_the_real_cause_and_short_address_is_tried(conn, monkeypatch):
+    assert "asked for a sign-in" in sheet.explain(200, "https://accounts.google.com/v3/signin", "<title>Sign in</title>")
+    assert "doesn't contain" in sheet.explain(200, "https://script.google.com/x", "<p>Script function not found: doPost</p>")
+    assert "hasn't been allowed" in sheet.explain(200, "https://script.google.com/x", "Authorization is required to perform that action.")
+    tried = []
+
+    def caller(c, url):
+        def call(action):
+            tried.append(url)
+            if "/a/" in url:
+                raise sheet.SheetError("sign-in")
+        return call
+    monkeypatch.setattr(sheet, "caller", caller)
+    sheet.connect(conn, "https://script.google.com/a/macros/example.com/s/AK_1-x/exec")
+    assert tried == ["https://script.google.com/macros/s/AK_1-x/exec"] == [db.get_setting(conn, "sheet_url")]

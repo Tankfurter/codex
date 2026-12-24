@@ -9,10 +9,13 @@ an app value that differs from it was changed here. If both changed, the sheet w
 
 from __future__ import annotations
 
+import html
 import json
+import logging
 import re
 import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -20,6 +23,7 @@ from . import want
 from .db import get_setting, log_event, set_setting, utc_now
 from .goodreads import ws
 
+log = logging.getLogger("bookstats")
 TAB = "What's next"
 STATUS = {"want": "Want to read", "reading": "Reading", "waiting": "Waiting for release", "done": "Done", "dropped": "Dropped"}
 STAGE = {"ready": "All downloaded", "partial": "Next one downloaded", "needed": "Need to download", "caught_up": "Nothing left to read", "unknown": ""}
@@ -55,6 +59,44 @@ def script(conn) -> str:
     return src.replace("__CONFIG__", json.dumps(conf, ensure_ascii=False, indent=2))
 
 
+def explain(status: int, final_url: str, page: str) -> str:
+    """Google answers every kind of failure with a web page. Say which one it was."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", page)))
+    text = " ".join(text.split())
+    if urllib.parse.urlparse(final_url).hostname == "accounts.google.com" or status == 401:
+        return ("Google asked for a sign-in, so this deployment isn't open to everyone. In Apps Script: Deploy → Manage deployments → pencil, "
+                "set “Who has access” to “Anyone” (not “Anyone with Google account”, and not your organisation) and deploy again.")
+    if "doPost" in text:
+        return ("the deployment is reachable, but it doesn't contain the Bookstats script. Paste and save the script, then Deploy → "
+                "Manage deployments → pencil → Version: New version → Deploy.")
+    if re.search(r"authori[sz]ation|permission", text, re.I):
+        return ("the script hasn't been allowed to use your sheet yet. In Apps Script pick the function doPost, press Run and accept the "
+                f"permission request (an error after that is fine), then deploy a new version. Google said: “{text[:160]}”")
+    if status == 404:
+        return "Google doesn't know this address. Copy the web app URL again from Deploy → Manage deployments."
+    return f"Google answered HTTP {status}: “{text[:200] or 'empty page'}”"
+
+
+def plain_url(url: str) -> str:
+    """Workspace accounts get …/a/macros/their-domain/s/…, which can insist on a sign-in. The short form doesn't."""
+    return re.sub(r"/a/macros/[^/]+/s/", "/macros/s/", url)
+
+
+def connect(conn, url: str) -> None:
+    """Check the address (short form first) and save the one that works."""
+    error = None
+    for u in dict.fromkeys((plain_url(url), url)):
+        try:
+            caller(conn, u)("read")
+        except SheetError as e:
+            log.warning("sheet connect failed (%s address): %s", "short" if u != url else "given", e)
+            error = error or e
+        else:
+            set_setting(conn, "sheet_url", u)
+            return
+    raise error
+
+
 def caller(conn, url: str | None = None):
     url, secret = url or get_setting(conn, "sheet_url"), get_setting(conn, "sheet_secret")
     if not url or not secret:
@@ -67,13 +109,15 @@ def caller(conn, url: str | None = None):
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=240) as r:  # Google answers with a redirect, which urllib follows
-                res = json.loads(r.read())
+                page, final, status = r.read().decode("utf-8", "replace"), r.geturl(), r.status
         except urllib.error.HTTPError as e:
-            raise SheetError(f"Google answered with HTTP {e.code}. Check that the web app is deployed with access for “Anyone”.") from e
+            raise SheetError(explain(e.code, e.geturl() or url, e.read().decode("utf-8", "replace"))) from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise SheetError(f"Can't reach Google: {getattr(e, 'reason', e)}") from e
-        except ValueError as e:
-            raise SheetError("Google sent a sign-in page instead of data. Deploy the web app with “Who has access: Anyone”.") from e
+        try:
+            res = json.loads(page)
+        except ValueError:
+            raise SheetError(explain(status, final, page)) from None
         if not res.get("ok"):
             raise SheetError(f"The sheet's script says: {res.get('error', 'unknown error')}")
         return res["rows"]

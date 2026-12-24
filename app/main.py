@@ -734,8 +734,7 @@ class SheetConnect(BaseModel):
 def sheet_connect(body: SheetConnect):
     """Save the web app address after checking that it answers. Creates the tab in the sheet if it isn't there."""
     def check(c):
-        sheet.caller(c, body.url.strip())("read")
-        db.set_setting(c, "sheet_url", body.url.strip())
+        sheet.connect(c, body.url.strip())
         return {"ok": True}
     return _sheet_job(check)
 
