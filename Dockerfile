@@ -2,7 +2,7 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    BOOKSTATS_DATA=/data
+    CODEX_DATA=/data
 
 WORKDIR /app
 COPY requirements.txt .
@@ -10,8 +10,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN useradd --create-home --uid 1000 bookstats && mkdir -p /data/inbox && chown -R bookstats /data
-USER bookstats
+RUN useradd --create-home --uid 1000 codex && mkdir -p /data/inbox && chown -R codex /data
+USER codex
 VOLUME /data
 EXPOSE 8000
 

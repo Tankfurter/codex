@@ -1,5 +1,5 @@
 /**
- * Bookstats: keeps the "What's next" tab of this spreadsheet in step with the Bookstats app.
+ * Codex: keeps the "What's next" tab of this spreadsheet in step with the Codex app.
  * Deploy > New deployment > Web app > Execute as: Me, Who has access: Anyone.
  * Every request must carry the secret below. Only this spreadsheet can be touched.
  * @OnlyCurrentDoc
@@ -11,7 +11,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     const req = JSON.parse(e.postData.contents);
-    if (req.secret !== CONFIG.secret) throw new Error("wrong secret; copy the script from Bookstats again");
+    if (req.secret !== CONFIG.secret) throw new Error("wrong secret; copy the script from Codex again");
     lock.waitLock(30000);
     const sheet = getTab();
     if (req.action === "write") write(sheet, req);
@@ -41,7 +41,7 @@ function getTab() {
   CONFIG.computed.forEach(function (name) {
     sheet.getRange(1, cols.indexOf(name) + 1, rows + 1, 1).setBackground("#f3f3f3").setFontColor("#666666");
   });
-  sheet.getRange(1, cols.indexOf(CONFIG.computed[0]) + 1).setNote("Grey columns are filled in by Bookstats. Edits here are overwritten.");
+  sheet.getRange(1, cols.indexOf(CONFIG.computed[0]) + 1).setNote("Grey columns are filled in by Codex. Edits here are overwritten.");
   sheet.setColumnWidth(cols.indexOf("Series") + 1, 260);
   sheet.setColumnWidth(cols.indexOf("Notes") + 1, 360);
   sheet.hideColumns(cols.indexOf(CONFIG.id) + 1);

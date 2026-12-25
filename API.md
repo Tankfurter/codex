@@ -1,4 +1,4 @@
-# Bookstats API
+# Codex API
 
 Base URL: `http://localhost:8000` on the host, or `http://<host>:8000` on the LAN. JSON in and out, no login.
 Live schema: `/openapi.json`; interactive docs: `/docs`.

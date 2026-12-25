@@ -23,7 +23,7 @@ from . import want
 from .db import get_setting, log_event, set_setting, utc_now
 from .goodreads import ws
 
-log = logging.getLogger("bookstats")
+log = logging.getLogger("codex")
 TAB = "What's next"
 STATUS = {"want": "Want to read", "reading": "Reading", "waiting": "Waiting for release", "done": "Done", "dropped": "Dropped"}
 STAGE = {"ready": "All downloaded", "partial": "Next one downloaded", "needed": "Need to download", "caught_up": "Nothing left to read", "unknown": ""}
@@ -67,7 +67,7 @@ def explain(status: int, final_url: str, page: str) -> str:
         return ("Google asked for a sign-in, so this deployment isn't open to everyone. In Apps Script: Deploy → Manage deployments → pencil, "
                 "set “Who has access” to “Anyone” (not “Anyone with Google account”, and not your organisation) and deploy again.")
     if "doPost" in text:
-        return ("the deployment is reachable, but it doesn't contain the Bookstats script. Paste and save the script, then Deploy → "
+        return ("the deployment is reachable, but it doesn't contain the Codex script. Paste and save the script, then Deploy → "
                 "Manage deployments → pencil → Version: New version → Deploy.")
     if re.search(r"authori[sz]ation|permission", text, re.I):
         return ("the script hasn't been allowed to use your sheet yet. In Apps Script pick the function doPost, press Run and accept the "

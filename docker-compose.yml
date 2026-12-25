@@ -1,7 +1,7 @@
 services:
-  bookstats:
+  codex:
     build: .
-    container_name: bookstats
+    container_name: codex
     ports:
       - "8000:8000"
     env_file:

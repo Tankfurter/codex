@@ -1,4 +1,4 @@
-"""One-time merge of reading_stats (Shelflife) + new_book_finder into data/bookstats.db.
+"""One-time merge of reading_stats (Shelflife) + new_book_finder into data/codex.db.
 
     .venv/bin/python -m scripts.migrate [--force]
 
@@ -28,7 +28,7 @@ FINDER = CODE / "new_book_finder"
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--force", action="store_true", help="overwrite an existing data/bookstats.db")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing data/codex.db")
     args = ap.parse_args()
     if db.DB_PATH.exists() and not args.force:
         sys.exit(f"{db.DB_PATH} already exists; pass --force to rebuild it from the old projects")

@@ -26,7 +26,7 @@ STATIC = Path(__file__).parent / "static"
 INBOX = db.DATA_DIR / "inbox"
 AUTO_SYNC_HOURS = float(os.environ.get("AUTO_SYNC_HOURS", "24"))  # 0 disables the daily Hardcover sync
 ABS_SYNC_MINUTES = float(os.environ.get("ABS_SYNC_MINUTES", "60"))  # 0 disables the Audiobookshelf refresh
-log = logging.getLogger("bookstats")
+log = logging.getLogger("codex")
 
 conn = db.connect()
 lock = threading.Lock()  # one sqlite connection shared by the threadpool
@@ -158,7 +158,7 @@ async def lifespan(app):
     task.cancel()
 
 
-app = FastAPI(title="Bookstats", lifespan=lifespan, description="Reading stats, series radar, what's-next list and Audiobookshelf. "
+app = FastAPI(title="Codex", lifespan=lifespan, description="Reading stats, series radar, what's-next list and Audiobookshelf. "
               "Start with GET /api/summary. Recipes are in API.md in the project folder.")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -471,7 +471,7 @@ def calendar():
         d = series.discover(conn)
     esc = lambda s: str(s).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//bookstats//releases//EN", "X-WR-CALNAME:Book releases",
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//codex//releases//EN", "X-WR-CALNAME:Book releases",
              "CALSCALE:GREGORIAN"]
     events = [(e["release_date"], f"{e['series_name']} #{e['position_raw']}: {e['title']}", e["author"], e["book_slug"],
                f"series-{e['release_id']}") for e in r["upcoming"]]
@@ -480,7 +480,8 @@ def calendar():
         if not day or len(day) != 10:
             continue
         start = date.fromisoformat(day)
-        lines += ["BEGIN:VEVENT", f"UID:{uid}@bookstats", f"DTSTAMP:{stamp}",
+        lines += ["BEGIN:VEVENT", f"UID:{uid}@bookstats",  # keep: calendars know the events by this id
+                  f"DTSTAMP:{stamp}",
                   f"DTSTART;VALUE=DATE:{start:%Y%m%d}", f"DTEND;VALUE=DATE:{start + timedelta(days=1):%Y%m%d}",
                   f"SUMMARY:{esc('📚 ' + summary)}", f"DESCRIPTION:{esc('by ' + (author or ''))}"]
         if slug:

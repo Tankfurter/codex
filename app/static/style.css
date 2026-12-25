@@ -53,8 +53,8 @@ button, input, select { font: inherit; color: inherit; }
   padding: 10px 24px; background: color-mix(in srgb, var(--page) 88%, transparent);
   backdrop-filter: blur(8px); border-bottom: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 16px; }
-.brand svg { width: 24px; height: 24px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 20px; }
+.brand img { width: 52px; height: 52px; margin: -6px 0; }
 nav { display: flex; gap: 2px; flex-wrap: wrap; flex: 1; }
 nav button {
   border: 0; background: none; padding: 6px 12px; border-radius: 8px; color: var(--ink-2); cursor: pointer;
@@ -271,3 +271,11 @@ button.linkish:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px
 #panel details { margin-top: 14px; }
 #panel footer { display: flex; gap: 8px; margin-top: 22px; }
 @media (max-width: 480px) { #panel { padding: 18px; } #p-cover { width: 84px; } }
+@media (max-width: 700px) {  /* phone: logo and buttons on one line, tabs in one row to swipe */
+  header.top { flex-wrap: wrap; gap: 6px 10px; }
+  .brand img { width: 40px; height: 40px; margin: 0; }
+  header.top .actions { order: 2; margin-left: auto; }
+  header.top #last-import { display: none; }
+  header.top #tabs { order: 3; flex: 1 0 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  header.top #tabs button { flex: none; }
+}

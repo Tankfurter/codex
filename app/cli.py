@@ -18,7 +18,7 @@ from .hardcover import HardcoverClient
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m app.cli", description="Bookstats: Goodreads stats + Hardcover series radar")
+    ap = argparse.ArgumentParser(prog="python -m app.cli", description="Codex: Goodreads stats + Hardcover series radar")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("import", help="import a Goodreads CSV export (delta)")
     p.add_argument("csv")

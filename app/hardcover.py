@@ -141,7 +141,7 @@ class HardcoverClient:
             self._throttle()
             self.requests += 1
             req = urllib.request.Request(ENDPOINT, data=payload, method="POST", headers={
-                "Authorization": self.auth, "Content-Type": "application/json", "User-Agent": "bookstats/1.0"})
+                "Authorization": self.auth, "Content-Type": "application/json", "User-Agent": "codex/1.0"})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     data = json.loads(resp.read().decode())

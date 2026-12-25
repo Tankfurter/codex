@@ -1,4 +1,4 @@
-/* Shelflife + series radar — every chart is a card registered with card(); tabs render lazily. */
+/* Codex — every chart is a card registered with card(); tabs render lazily. */
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -1182,6 +1182,8 @@ function renderTabs() {
     if (!b) return;
     current = b.dataset.tab; localStorage.setItem("tab", current); history.replaceState(null, "", `#${current}`); render(); scrollTo({ top: 0 });
   };
+  const on = $('#tabs [aria-selected="true"]'), nav = $("#tabs");
+  if (on && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;  // keep the open tab in view on phones
 }
 
 async function render() {

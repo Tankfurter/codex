@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("BOOKSTATS_DATA") or os.environ.get("SHELFLIFE_DATA") or ROOT / "data")
-DB_PATH = DATA_DIR / "bookstats.db"
+DATA_DIR = Path(os.environ.get("CODEX_DATA") or ROOT / "data")
+DB_PATH = DATA_DIR / "codex.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS imports (

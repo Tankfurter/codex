@@ -55,7 +55,7 @@ class AbsClient:
         req = urllib.request.Request(self.config["url"] + path, method=method,
                                      data=None if body is None else json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {self.config['token']}",
-                                              "Content-Type": "application/json", "User-Agent": "bookstats/1.0"})
+                                              "Content-Type": "application/json", "User-Agent": "codex/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = resp.read()
@@ -74,7 +74,7 @@ class AbsClient:
 
     def cover(self, item_id: str, width: int = 240) -> tuple[bytes, str]:
         req = urllib.request.Request(f"{self.config['url']}/api/items/{urllib.parse.quote(item_id, safe='')}/cover?width={width}",
-                                     headers={"Authorization": f"Bearer {self.config['token']}", "User-Agent": "bookstats/1.0"})
+                                     headers={"Authorization": f"Bearer {self.config['token']}", "User-Agent": "codex/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 return r.read(), r.headers.get_content_type()
