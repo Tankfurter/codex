@@ -38,8 +38,37 @@ async function refreshWant() {
   await loadWant(true);
   const t = $("#want-tiles"), l = $("#want-table");
   if (t) t.innerHTML = wantTiles();
-  if (l) drawWant();
+  if (l) drawWant(); else { drawPanel(); drawWantSlots(); }
 }
+
+// "Add to What's next" on the series radar. Several rows can share a series, so every slot is redrawn together.
+const radarSeries = id => RADAR.status.find(s => s.series_id === id);
+const wantFor = id => { const hc = radarSeries(id)?.hardcover_series_id; return (WANT || []).find(e => e.series_id === id || (hc && e.hardcover_series_id === hc)); };
+function wantSlot(id) {
+  const e = wantFor(id);
+  if (!e) return `<button class="mini" data-wl-add="${id}" title="Adds the whole series">Add series to What's next</button>`;
+  if (isActive(e)) return `<button class="linkish small" data-w="panel" data-id="${e.id}">On your list</button>`;
+  return `<span class="pill">${e.hidden ? "not interested" : esc(STATUS[e.status].toLowerCase())}</span> <button class="mini" data-wl-back="${e.id}">Bring back</button>`;
+}
+function drawWantSlots() { document.querySelectorAll("[data-wl]").forEach(s => (s.innerHTML = wantSlot(+s.dataset.wl))); }
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-wl-add], [data-wl-back]");
+  if (!b) return;
+  b.disabled = true;
+  try {
+    let e;
+    if (b.dataset.wlAdd) {
+      const id = +b.dataset.wlAdd, r = RADAR.out_now.find(x => x.series_id === id);
+      e = await api("POST", "/api/want", { name: r.series_name, author: r.author, hardcover_series_id: radarSeries(id)?.hardcover_series_id ?? null });
+    } else {
+      const old = WANT.find(x => x.id === +b.dataset.wlBack);
+      e = await api("PATCH", `/api/want/${old.id}`, { status: "want", ...(old.desire < 2 && { desire: 3 }) });
+    }
+    toast(`${e.name} is on What's next: ${e.left ?? "?"} left to read, ${e.missing.length} to download.`);
+    SUGGEST = null;
+  } catch (err) { toast(err.message, 8000); }
+  await loadWant(true); drawWantSlots();
+});
 
 // ----------------------------------------------------------- what's next -----
 function wantTiles() {
@@ -51,7 +80,9 @@ card({
   async html() { await loadWant(); return `<div class="tiles" id="want-tiles">${wantTiles()}</div>`; },
   after(el) { el.addEventListener("click", e => { const b = e.target.closest("[data-wview]"); if (b) { wantView = b.dataset.wview; refreshWantLocal(); } }); },
 });
-function refreshWantLocal() { $("#want-tiles").innerHTML = wantTiles(); drawWant(); }
+function refreshWantLocal() {
+  if ($("#want-tiles")) { $("#want-tiles").innerHTML = wantTiles(); drawWant(); } else { drawPanel(); drawWantSlots(); }
+}
 
 card({
   tab: "next", span: 12, title: "Add to the list", sub: "Series you already track or own are found instantly. Hardcover is only asked when you press the button.",

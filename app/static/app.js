@@ -357,7 +357,7 @@ function radarTable() {
       { h: "#", f: r => esc(r.position_raw) },
       { h: "Title", f: r => `${hcBook(r.book_slug, esc(r.title))}${r.is_next ? ` <span class="pill next">next</span>` : ""}${r.on_to_read ? ` <span class="pill">to-read</span>` : ""}${r.downloaded ? ` <span class="pill new">downloaded</span>` : ""}${!r.is_main_entry ? ` <span class="pill">extra</span>` : ""}${r.is_new ? ` <span class="pill new">new</span>` : ""}` },
       { h: "Release", num: true, f: r => `${r.release_date || r.release_year || "TBA"}${v === "upcoming" && r.release_date ? `<div class="sub">${daysUntil(r.release_date)}</div>` : ""}` },
-      { h: "", f: r => `<span class="row-actions"><button class="mini" data-act="skip" data-id="${r.release_id}" title="Hide this book">Skip</button><button class="mini" data-act="mute" data-id="${r.series_id}" title="Stop tracking this series">Mute series</button></span>` },
+      { h: "", f: r => `<span class="row-actions">${v === "out_now" ? `<span data-wl="${r.series_id}">${wantSlot(r.series_id)}</span>` : ""}<button class="mini" data-act="skip" data-id="${r.release_id}" title="Hide this book">Skip</button><button class="mini" data-act="mute" data-id="${r.series_id}" title="Stop tracking this series">Mute series</button></span>` },
     ]);
   }
   if (v === "skipped") return `<div id="skipped">Loading…</div>`;
@@ -376,7 +376,7 @@ function radarTable() {
 }
 card({
   tab: "series", span: 12, title: "Series radar", sub: "Books in series you've read, matched against Hardcover. Read and currently-reading volumes drop off automatically.",
-  html: () => `<div id="radar-table">${radarTable()}</div>`,
+  async html() { await loadWant(); return `<div id="radar-table">${radarTable()}</div>`; },
   async after(el) {
     if (radarView !== "skipped") return;
     const rows = await (await fetch("/api/releases/skipped")).json();
