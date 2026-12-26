@@ -668,7 +668,7 @@ card({
     const h = id => 74 + (parseInt(String(id).slice(-3), 10) * 7919 % 34);
     return legend + S.spines.map(y => `<div class="shelf-year"><div class="yr">${y.year}</div><div class="shelf-books">${y.books.map(b => {
       const w = Math.max(7, Math.min(34, Math.round((b.pages || 250) / 22)));
-      const ink = b.rating >= 4 ? "#fff" : p.ink;
+      const ink = b.rating >= 3 ? p.surface : p.ink;
       return `<div class="spine" tabindex="0" data-b='${esc(JSON.stringify([b.title, b.author, b.pages, b.rating, b.date_read, b.estimated]))}'
         style="width:${w}px;height:${h(b.id)}px;background:${col(b.rating)};color:${ink}">${w >= 14 ? esc(b.title) : ""}</div>`;
     }).join("")}</div></div>`).join("");
@@ -872,7 +872,7 @@ card({
 section("authors", "Tags");
 card({
   tab: "series", span: 12, title: "Series on your shelves",
-  sub: "Parsed from “(Series, #n)” in Goodreads titles — filled is read, orange is in progress, hollow is shelved",
+  sub: "Parsed from “(Series, #n)” in Goodreads titles — filled is read, the second colour is in progress, hollow is shelved",
   html: () => S.series.length ? S.series.map(s => `<div class="series-row"><div class="name" title="${esc(s.name)}">${esc(s.name)}</div>
     <div class="vols">${s.books.map(b => `<span class="vol ${b.shelf}" title="#${b.n} ${esc(b.title)} — ${b.shelf}"></span>`).join("")}</div>
     <div class="num small muted">${s.read}/${s.total}</div></div>`).join("") : `<div class="empty">No series detected</div>`,
@@ -885,7 +885,7 @@ card({
       type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, width: "100%", height: "100%",
       data: S.tags.map((t, i) => ({ name: t.name, value: t.count, itemStyle: { color: p.seq[[5, 4, 3][i % 3]] } })),
       itemStyle: { borderColor: p.surface, borderWidth: 2, gapWidth: 2, borderRadius: 6 },
-      label: { color: "#fff", fontSize: 12, formatter: "{b}\n{c}" },
+      label: { color: p.surface, fontSize: 12, formatter: "{b}\n{c}" },
     }],
   }) : null,
   empty: "No custom shelves found",
