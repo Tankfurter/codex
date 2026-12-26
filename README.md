@@ -39,7 +39,7 @@ Both are optional, and you can add them later. A key works like a password: put 
 
 ### Hardcover
 
-1. Sign in at [hardcover.app](https://hardcover.app) (a free account is enough).
+1. Sign in at [hardcover.app](https://hardcover.app).
 2. Open **[this link](https://hardcover.app/account/api/keys/new?scope=read:catalog+read:me:content+read:library+write:library)**. It's the
    *New API Key* form with the permissions Codex uses already ticked. (By hand: account settings → **Hardcover API** → **New API Key**.)
 
@@ -58,7 +58,7 @@ Both are optional, and you can add them later. A key works like a password: put 
 
 ### Audiobookshelf
 
-You need version 2.26 or newer, and an admin account to create the key.
+API keys need Audiobookshelf 2.26 or newer, and an admin account to create them.
 
 1. In Audiobookshelf's web page, go to **Settings → API Keys** (on some versions it's under **Settings → Users**) and add a key.
 2. Name it, for example `Codex`. For the **user**, pick the account you listen with: Codex reads that user's progress, and marks books finished for it.
