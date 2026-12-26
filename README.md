@@ -11,6 +11,22 @@ A self-hosted app for your reading life. It joins your Goodreads exports with [H
 
 Python (FastAPI) and SQLite, with a plain JavaScript front end. No build step.
 
+## Screenshots
+
+All books, authors and numbers shown here are made up.
+
+**What's next**: how much you want each series, and whether it's ready to start.
+![What's next list with desire dots, progress bars and download status](docs/screenshots/whats-next.png)
+
+**Download checklist**: what's still missing from Audiobookshelf.
+![Download checklist with the missing books of each series](docs/screenshots/download-checklist.png)
+
+| Series panel | Series radar |
+|---|---|
+| ![Panel with a series' books, description and notes](docs/screenshots/series-panel.png) | ![New and upcoming books in series you've read](docs/screenshots/series-radar.png) |
+| **Overview** | **Finish-date calendar** |
+| ![Yearly goal, totals and the yearly race chart](docs/screenshots/overview.png) | ![Calendar of every day a book was finished](docs/screenshots/time.png) |
+
 ## Quick start
 
 You need Docker with Compose.
@@ -169,6 +185,7 @@ app/hcpush.py      plan + apply for pushing shelves/ratings/dates up to your Har
 app/stats.py       every aggregate the stats tabs draw (one /api/stats payload)
 app/cli.py         terminal commands
 app/static/        index.html, app.js (charts and tabs), next.js (What's next, Audiobooks), style.css, vendored ECharts
+docs/screenshots/  pictures for this README, taken with invented data
 assets/            original artwork; scripts/make_icons.py turns it into app/static/img/
 scripts/migrate.py one-time move from the two older apps Codex replaced; not needed for a new install
 tests/             pytest (no network; never touches data/)
