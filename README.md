@@ -18,7 +18,7 @@ You need Docker with Compose.
 ```sh
 git clone https://github.com/Tankfurter/codex.git
 cd codex
-cp .env.example .env      # then add your keys; all are optional
+cp .env.example .env      # then add your keys (see below); all are optional
 mkdir -p data             # create it yourself, or Docker makes it root-owned and the app can't write to it
 docker compose up -d --build
 ```
@@ -33,14 +33,60 @@ To update: `git pull && docker compose up -d --build`.
 > **There is no login.** Anyone who can reach port 8000 can read and change everything, so keep it on your home network
 > or behind a VPN or a proxy with a login.
 
+## Getting your API keys
+
+Both are optional, and you can add them later. A key works like a password: put it only in `.env`, never in code or an issue.
+
+### Hardcover
+
+1. Sign in at [hardcover.app](https://hardcover.app) (a free account is enough).
+2. Open **[this link](https://hardcover.app/account/api/keys/new?scope=read:catalog+read:me:content+read:library+write:library)**. It's the
+   *New API Key* form with the permissions Codex uses already ticked. (By hand: account settings → **Hardcover API** → **New API Key**.)
+
+   | Permission | Used for |
+   |---|---|
+   | `read:catalog` | Series, books, release dates, genres |
+   | `read:me:content`, `read:library` | Previewing *Push to Hardcover* |
+   | `write:library` | Doing the push. Untick it if you won't use that |
+
+3. Name it, for example `Codex`, and choose when it expires. Codex can't reach Hardcover after that date until you make a new key.
+4. Create it, copy the key and paste it into `.env`:
+
+   ```sh
+   HARDCOVER_API_KEY=paste-it-here
+   ```
+
+### Audiobookshelf
+
+You need version 2.26 or newer, and an admin account to create the key.
+
+1. In Audiobookshelf's web page, go to **Settings → API Keys** (on some versions it's under **Settings → Users**) and add a key.
+2. Name it, for example `Codex`. For the **user**, pick the account you listen with: Codex reads that user's progress, and marks books finished for it.
+3. Leave the expiry empty, or you'll need a new key when it runs out. Make sure the key is active.
+4. Copy the key straight away, because it's only shown once. Put it in `.env` with your server's address:
+
+   ```sh
+   ABS_URL=http://192.168.1.50:13378
+   ABS_API_TOKEN=paste-it-here
+   ```
+
+   Use the address you open Audiobookshelf with from another device. `localhost` won't work, because inside Docker that means the Codex
+   container itself.
+
+### Check that they work
+
+Run `docker compose up -d` again so Codex picks up the changes. Then press **Refresh from Audiobookshelf** on the *Audiobooks* tab, and search
+for a series on the *What's next* tab with **Search Hardcover**. An error mentioning 401 or 403 means the key is wrong, expired, or
+missing a permission. If a key ever leaks, delete it on the same page you made it and create a new one.
+
 ## Settings
 
 All in `.env`. A missing key only switches off the features that need it.
 
 | Setting | What it's for |
 |---|---|
-| `HARDCOVER_API_KEY` | Series, release dates, genres. From <https://hardcover.app/account/api> |
-| `ABS_URL`, `ABS_API_TOKEN` | Your Audiobookshelf server and API token |
+| `HARDCOVER_API_KEY` | Series, release dates, genres ([how to get it](#hardcover)) |
+| `ABS_URL`, `ABS_API_TOKEN` | Your Audiobookshelf server and API key ([how to get it](#audiobookshelf)) |
 | `ABS_LIBRARIES` | Library names or ids, comma-separated. Blank = all book libraries |
 | `AUTO_SYNC_HOURS` | Hours between Hardcover syncs (24; `0` = off) |
 | `ABS_SYNC_MINUTES` | Minutes between Audiobookshelf refreshes (60; `0` = off) |
