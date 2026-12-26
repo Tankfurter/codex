@@ -84,6 +84,21 @@ def test_entry_counts(conn):
         want.add(conn, "The Saga", "A. Writer", hardcover_series_id=99)
 
 
+def test_on_kindle_needs_no_downloads(conn):
+    abs_.sync(conn, FakeAbs(ITEMS, {}))
+    wid = want.add(conn, "Saga", "A. Writer", hardcover_series_id=99, hc_data=hc_series())
+    typed = want.add(conn, "Typed", "Z", total_books=2, source="kindle")
+    want.update(conn, wid, {"source": "kindle"})
+    by = {e["id"]: e for e in want.listing(conn)}
+    e = by[wid]
+    assert e["stage"] == "kindle" and e["missing"] == [] and [m["position"] for m in e["on_kindle"]] == [3]
+    assert (e["downloaded"], e["ready"], e["left"]) == (2, 2, 3)  # still what's really on Audiobookshelf
+    assert by[typed]["stage"] == "kindle" and by[typed]["missing"] == [] and len(by[typed]["on_kindle"]) == 2
+    want.update(conn, wid, {"source": None})
+    e = next(e for e in want.listing(conn) if e["id"] == wid)
+    assert e["stage"] == "partial" and [m["position"] for m in e["missing"]] == [3] and e["on_kindle"] == []
+
+
 def test_wanted_series_stay_off_the_radar_until_started(conn):
     wid = want.add(conn, "Saga", "A. Writer", hardcover_series_id=99, hc_data=hc_series())
     r = series.build_radar(conn)
@@ -204,6 +219,9 @@ def test_api(tmp_path, monkeypatch):
     assert c.patch(f"/api/want/{wid}", json={"desire": 9}).status_code == 422
     assert c.patch(f"/api/want/{wid}", json={"desire": None}).status_code == 400
     assert c.patch(f"/api/want/{wid}", json={"category": "Epic"}).json()["category"] == "Epic"
+    assert c.patch(f"/api/want/{wid}", json={"source": "kindle"}).json()["source"] == "kindle"
+    assert c.patch(f"/api/want/{wid}", json={"source": "tape"}).status_code == 422
+    assert c.patch(f"/api/want/{wid}", json={"source": None}).json()["source"] is None
     assert c.get("/api/want/search?q=sag").json()["local"][0]["listed"] is True
     assert c.post("/api/want/import", json={"text": "Series\nNew One\nSaga"}).json()["added"] == ["New One"]  # Saga is recognised even without its author
     assert len(c.get("/api/abs/finish").json()) == 1 and not fake.p["i1"]["isFinished"]

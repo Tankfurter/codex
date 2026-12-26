@@ -20,6 +20,7 @@ const hrs = h => h >= 100 ? `${fmt(Math.round(h))} h` : `${h} h`;
 const pill = (text, color) => `<span class="pill" ${color ? `style="background:color-mix(in srgb, var(--${color}) 22%, transparent)"` : ""}>${text}</span>`;
 const STAGE = {
   ready: ["ready to binge", "s3", "Every unread book that's out is downloaded"], partial: ["can start", "s1", "The next book is downloaded, but not all of them"],
+  kindle: ["on Kindle/Audible", "s5", "You have the books that aren't on Audiobookshelf on Kindle or Audible"],
   needed: ["need to download", "s2", "The next book isn't on Audiobookshelf"], caught_up: ["nothing left to read", "s7", "You've read everything that's out"],
   unknown: ["looking up…", "s4", "No book list from Hardcover yet"],
 };
@@ -27,7 +28,7 @@ const STATUS = { want: "Want to read", reading: "Reading", waiting: "Waiting for
 const isActive = e => e.status !== "done" && e.status !== "dropped" && !e.hidden;
 const VIEWS = {
   active: ["On the list", isActive, "still to read"],
-  ready: ["Ready to start", e => isActive(e) && (e.stage === "ready" || e.stage === "partial"), "next book is downloaded"],
+  ready: ["Ready to start", e => isActive(e) && ["ready", "partial", "kindle"].includes(e.stage), "next book is downloaded or on Kindle/Audible"],
   needed: ["Need downloads", e => isActive(e) && e.missing.length > 0, "missing one or more books"],
   finished: ["Done & dropped", e => e.status === "done" || e.status === "dropped", "kept for reference"],
   hidden: ["Not interested", e => e.hidden, "one dot, hidden"],
@@ -131,7 +132,7 @@ function heat(e) {
 function bookMeter(e) {
   if (!e.total_books) return `<span class="small muted">${e.downloaded ? `${e.downloaded} downloaded` : "no book list yet"}</span>`;
   const pct = n => n / e.total_books * 100;
-  return `<div class="meter stacked"><div style="width:${pct(e.read)}%;background:var(--s1)"></div><div style="width:${pct(e.ready)}%;background:var(--s3)"></div></div>
+  return `<div class="meter stacked"><div style="width:${pct(e.read)}%;background:var(--s1)"></div><div style="width:${pct(e.ready)}%;background:var(--s3)"></div><div style="width:${pct(e.on_kindle.length)}%;background:var(--s5)"></div></div>
     <span class="small muted">${e.read} of ${e.total_books} read · ${e.left} left${e.announced ? ` · ${e.announced} announced` : ""}</span>`;
 }
 // One menu per column. options(rows) -> [[value, label]], test(entry, value). Filters and sorting survive every redraw.
@@ -142,8 +143,8 @@ const COLS = [
   { h: "Category", all: "Any", options: r => [["-", "No category"], ...uniq(r, e => e.category)], test: (e, v) => v === "-" ? !e.category : e.category === v },
   { h: "Books", all: "Any", options: () => [["new", "Not started"], ["mid", "Part read"], ["left", "Some left to read"], ["none", "Nothing left"]],
     test: (e, v) => v === "new" ? !e.read : v === "mid" ? e.read > 0 && e.left > 0 : v === "left" ? e.left !== 0 : e.left === 0 },
-  { h: "Audiobooks", all: "Any", options: () => [...["ready", "partial", "needed", "caught_up"].map(k => [k, STAGE[k][0][0].toUpperCase() + STAGE[k][0].slice(1)]), ["zero", "None downloaded"], ["nohc", "Not on Hardcover"]],
-    test: (e, v) => v === "zero" ? !e.downloaded : v === "nohc" ? e.match_status === "unmatched" : e.stage === v },
+  { h: "Audiobooks", all: "Any", options: () => [...["ready", "partial", "needed", "caught_up"].map(k => [k, STAGE[k][0][0].toUpperCase() + STAGE[k][0].slice(1)]), ["kindle", "On Kindle/Audible"], ["zero", "None downloaded"], ["nohc", "Not on Hardcover"]],
+    test: (e, v) => v === "kindle" ? e.source === "kindle" : v === "zero" ? !e.downloaded : v === "nohc" ? e.match_status === "unmatched" : e.stage === v },
   { h: "Series complete", all: "Any", options: () => [["yes", "Complete"], ["no", "Ongoing"], ["?", "Unknown"]], test: (e, v) => v === "?" ? e.is_complete == null : e.is_complete === (v === "yes") },
   { h: "Status", all: "Any", options: r => Object.entries(STATUS).filter(([k]) => r.some(e => e.status === k)), test: (e, v) => e.status === v },
 ];
@@ -187,7 +188,7 @@ function wantTable() {
         <div class="sub">${esc(e.author || "unknown author")}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<div class="small clamp">${esc(e.notes)}</div>` : ""}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
-      <td data-v="${e.ready}">${unmatched ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
+      <td data-v="${e.ready}">${unmatched && e.stage !== "kindle" ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
       <td data-v="${e.is_complete == null ? "" : +e.is_complete}"><select class="cell" data-wf="is_complete" data-id="${e.id}" aria-label="Series complete">
         <option value="" ${e.is_complete_overridden ? "" : "selected"}>${e.is_complete_overridden ? "Ask Hardcover" : e.is_complete == null ? "Unknown" : e.is_complete ? "Complete (auto)" : "Ongoing (auto)"}</option>
         <option value="true" ${e.is_complete_overridden && e.is_complete ? "selected" : ""}>Complete</option><option value="false" ${e.is_complete_overridden && !e.is_complete ? "selected" : ""}>Ongoing</option></select></td>
@@ -195,7 +196,7 @@ function wantTable() {
       <td><span class="row-actions">${isActive(e) ? `<button class="mini" data-w="done" data-id="${e.id}">Done</button>`
         : `<button class="mini" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="mini" data-w="remove" data-id="${e.id}">Remove</button></span></td></tr>`;
   }).join("")}</tbody></table></div>
-  <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
+  <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--s5)"></i>on Kindle/Audible, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
 }
 // ------------------------------------------------------------ series panel ---
 let panelId = null;
@@ -237,7 +238,9 @@ function drawPanel() {
       <div style="margin:8px 0">${heat(e)}</div>
       <div>${pill(st[0], st[1])} ${pill(complete)} ${pill(STATUS[e.status].toLowerCase())}</div>
       <div class="small" style="margin-top:8px">${[e.hardcover_slug ? hcSeries(e.hardcover_slug, "View on Hardcover ↗") : "", unmatched ? `<span class="muted">Not found on Hardcover</span>` : ""].join("")}</div></div></header>
-    <div class="p-stats"><div><b>${e.total_books ?? "?"}</b>books out</div><div><b>${e.downloaded}</b>downloaded</div><div><b>${e.missing.length}</b>to download</div><div><b>${e.read}</b>read</div><div><b>${e.hours_ready ? hrs(e.hours_ready) : "—"}</b>ready to hear</div></div>
+    <div class="p-stats"><div><b>${e.total_books ?? "?"}</b>books out</div><div><b>${e.downloaded}</b>downloaded</div><div><b>${e.missing.length}</b>to download</div>${e.source === "kindle" ? `<div><b>${e.on_kindle.length}</b>on Kindle/Audible</div>` : ""}<div><b>${e.read}</b>read</div><div><b>${e.hours_ready ? hrs(e.hours_ready) : "—"}</b>ready to hear</div></div>
+    <div style="margin-top:14px">${kindleBox(e)}</div>
+    ${sec("On Kindle/Audible, not read", e.on_kindle.length, e.on_kindle.map(m => line({ position: m.title ? m.position : null, title: dlName(e, m) }, "")).join(""))}
     ${sec("Left to download", e.missing.length, e.missing.map((m, i) => dlItem(e, m, i)).join(""))}
     ${sec("Downloaded, not read", have.length, have.map(b => line(b, [b.hours ? hrs(b.hours) : "", b.progress > 0 ? `${Math.round(b.progress * 100)}% listened` : ""].filter(Boolean).join(" · "))).join(""))}
     ${sec("Read", read.length, read.map(b => line(b, b.downloaded ? "downloaded" : "")).join(""))}
@@ -269,6 +272,20 @@ function dlItem(e, m, i) {
   const k = dlKey(e, m, i), on = dlGot.has(k);
   return `<label class="dl-item ${on ? "got" : ""}"><input type="checkbox" data-dl="${esc(k)}" ${on ? "checked" : ""}> ${m.title && m.position != null ? `<span class="muted">${num(m.position)}</span> ` : ""}${esc(dlName(e, m))}</label>`;
 }
+// One switch per series, on the checklist and in the panel. On Kindle/Audible = nothing to download, now or when a new book comes out.
+const kindleBox = e => `<label class="small" title="You have this series on Kindle/Audible, so nothing needs downloading"><input type="checkbox" data-kindle="${e.id}" ${e.source === "kindle" ? "checked" : ""}> On Kindle/Audible</label>`;
+document.addEventListener("change", async ev => {
+  const id = +ev.target.dataset?.kindle;
+  if (!id) return;
+  const on = ev.target.checked, inPanel = !!ev.target.closest("#panel");
+  ev.target.disabled = true;
+  try {
+    const e = await api("PATCH", `/api/want/${id}`, { source: on ? "kindle" : null });
+    toast(on ? `${e.name} is on Kindle/Audible: nothing to download. To undo, click its name and untick On Kindle/Audible.` : `${e.name} is back to Audiobookshelf: ${e.missing.length} to download.`, 6000);
+  } catch (err) { toast(err.message, 8000); }
+  await refreshWant();
+  $(`${inPanel ? "#panel" : "#dl-out"} [data-kindle="${id}"]`)?.focus({ preventScroll: true });
+});
 document.addEventListener("change", e => {
   const k = e.target.dataset?.dl;
   if (!k) return;
@@ -289,25 +306,26 @@ function drawDownloads() {
   const need = sum(e => e.missing.length), got = sum(e => e.missing.filter((m, i) => dlGot.has(dlKey(e, m, i))).length);
   $("#dl-author").innerHTML = `<option value="">All authors</option>${uniq(dlPool(), e => e.author).map(([a]) => `<option ${a === dlAuthor ? "selected" : ""}>${esc(a)}</option>`).join("")}`;
   $("#dl-sum").innerHTML = `<b>${need - got}</b> to download in ${sum(e => e.missing.some((m, i) => !dlGot.has(dlKey(e, m, i))) ? 1 : 0)} series${got ? `, ${got} ticked off` : ""}`;
-  box.innerHTML = !rows.length ? `<div class="empty">Everything on your list is downloaded.</div>` : rows.map(e => {
-    const chips = [...e.books.filter(b => b.released).map(b => [b.position, b.read ? "read" : b.downloaded ? "have" : "need", b.title]),
-      ...e.missing.filter(m => !m.title).map(m => [m.position, "need", dlName(e, m)])].sort((a, b) => (a[0] ?? 1e9) - (b[0] ?? 1e9));
-    const word = { read: "read", have: "downloaded", need: "not downloaded" };
+  box.innerHTML = !rows.length ? `<div class="empty">Nothing left to download: everything on your list is downloaded or on Kindle/Audible.</div>` : rows.map(e => {
+    const chips = [...e.books.filter(b => b.released).map(b => [b.position, b.read ? "read" : b.downloaded ? "have" : e.source === "kindle" ? "kindle" : "need", b.title]),
+      ...e.missing.filter(m => !m.title).map(m => [m.position, "need", dlName(e, m)]),
+      ...e.on_kindle.filter(m => !m.title).map(m => [m.position, "kindle", dlName(e, m)])].sort((a, b) => (a[0] ?? 1e9) - (b[0] ?? 1e9));
+    const word = { read: "read", have: "downloaded", kindle: "on Kindle/Audible", need: "not downloaded" };
     return `<div class="dl"><div>${panelLink(e)} <span class="sub">${esc(e.author)}</span>
         <div class="dl-chips">${chips.map(([n, c, t]) => `<span class="dl-chip ${c}" title="${esc(t)}: ${word[c]}">${n == null ? "?" : num(n)}</span>`).join("")}</div>
-        <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""}</div></div>
+        <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""}</div>${kindleBox(e)}</div>
       <div>${e.missing.length ? e.missing.map((m, i) => dlItem(e, m, i)).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
   }).join("");
 }
 card({
-  tab: "next", span: 12, title: "Download checklist", sub: "Every book still missing from Audiobookshelf, in the same order as your list. Books you've already read are left out.",
+  tab: "next", span: 12, title: "Download checklist", sub: "Every book still missing from Audiobookshelf, in the same order as your list. Books you've already read are left out. Tick On Kindle/Audible for a series you don't need to download.",
   async html() {
     await loadWant();
     return `<div class="toolbar" id="downloads"><select id="dl-author" class="search slim" aria-label="Author"></select>
-        <label class="small"><input type="checkbox" id="dl-all" ${dlAll ? "checked" : ""}> Show fully downloaded series too</label>
+        <label class="small"><input type="checkbox" id="dl-all" ${dlAll ? "checked" : ""}> Show series with nothing to download too</label>
         <span class="small" id="dl-sum"></span><span class="spacer"></span>
         <button class="btn" id="dl-copy">Copy list</button><button class="btn" id="dl-check">Check Audiobookshelf now</button></div>
-      <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>
+      <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded</span><span><i style="background:var(--s5)"></i>on Kindle/Audible</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>
       <div id="dl-out" class="dl-list"></div>`;
   },
   after(el) {

@@ -253,6 +253,7 @@ tr.ignored { opacity: .65; }
 .dl-chip { min-width: 22px; padding: 1px 4px; border-radius: 4px; text-align: center; font-size: 11px; color: #fff; }
 .dl-chip.read { background: var(--s1); color: var(--on-s1); }
 .dl-chip.have { background: color-mix(in srgb, var(--s3) 80%, #000); }
+.dl-chip.kindle { background: color-mix(in srgb, var(--s5) 80%, #000); }
 .dl-chip.need { background: var(--empty); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--axis); }
 #downloads { flex-wrap: wrap; }
 .card:has(#downloads) { scroll-margin-top: 100px; }

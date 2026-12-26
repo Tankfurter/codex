@@ -18,7 +18,7 @@ from . import abs as abs_, series
 from .db import utc_now
 from .goodreads import normalize_key, series_key, ws
 
-EDITABLE = ("name", "author", "category", "desire", "status", "notes", "tags", "total_books", "is_complete")
+EDITABLE = ("name", "author", "category", "desire", "status", "notes", "tags", "total_books", "is_complete", "source")
 
 
 class Duplicate(ValueError):
@@ -60,7 +60,7 @@ def is_hidden(w) -> bool:
 
 
 def add(conn, name: str, author: str = "", kind: str = "series", category=None, desire: int = 3, status: str = "want", notes=None, tags=None,
-        total_books=None, is_complete=None, hardcover_series_id: int | None = None, hc_data: dict | None = None) -> int:
+        total_books=None, is_complete=None, source=None, hardcover_series_id: int | None = None, hc_data: dict | None = None) -> int:
     """Add an entry. hc_data is the already-fetched Hardcover series (the caller does the network part outside the DB lock).
 
     A series we know nothing about is stored as 'pending'; the background sync matches it later.
@@ -89,9 +89,9 @@ def add(conn, name: str, author: str = "", kind: str = "series", category=None, 
                            (name, author, skey)).lastrowid
     now = utc_now()
     wid = conn.execute("""INSERT INTO want_list (kind, name, author, normalized_key, category, desire, status, notes, tags, total_books,
-                            is_complete, series_id, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            is_complete, source, series_id, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                        (kind, name, author, key, category or None, max(1, min(5, desire)), status, notes or None, tags or None, total_books,
-                        is_complete, sid, now, now)).lastrowid
+                        is_complete, source, sid, now, now)).lastrowid
     if hc_data and sid is not None:
         series.link_series_data(conn, sid, hc_data)
     if sid is not None:  # books of this series already in your library carry genres: no need to ask Hardcover
@@ -197,6 +197,9 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
     if total and total > len(out):  # not on Hardcover: only your count is known, so name the gaps by number where that's certain
         gaps = [n for n in range(1, total + 1) if n not in {b["position"] for b in out}]
         missing += [{"position": n, "title": None} for n in (gaps if len(gaps) == total - len(out) else [None] * (total - len(out)))]
+    on_kindle = []
+    if w["source"] == "kindle":  # you have these on Kindle/Audible: nothing to download
+        missing, on_kindle = [], missing
     ready = sum(b["downloaded"] for b in left)
     nxt = left[0] if left else None
     if total is None:
@@ -205,18 +208,20 @@ def _entry(w, rels, shelf: abs_.Shelf, reads: abs_.GoodreadsReads, today: str) -
         stage = "caught_up"
     elif ready >= n_left:
         stage = "ready"          # everything left to read is downloaded
+    elif w["source"] == "kindle":
+        stage = "kindle"         # whatever isn't downloaded is on Kindle/Audible
     elif nxt and nxt["downloaded"]:
         stage = "partial"        # you can start, but will run out
     else:
         stage = "needed"
     complete = w["is_complete"] if w["is_complete"] is not None else w["is_completed"]
-    score = w["desire"] * 10 + {"ready": 9, "partial": 5}.get(stage, 0) + (4 if read else 0) + (2 if complete else 0)
+    score = w["desire"] * 10 + {"ready": 9, "kindle": 9, "partial": 5}.get(stage, 0) + (4 if read else 0) + (2 if complete else 0)
     return {"id": w["id"], "kind": w["kind"], "name": w["name"], "author": w["author"] or w["hardcover_author"] or "", "category": w["category"],
             "desire": w["desire"], "hidden": is_hidden(w), "status": w["status"], "notes": w["notes"], "tags": w["tags"], "added_at": w["added_at"], "finished_at": w["finished_at"],
             "is_complete": None if complete is None else bool(complete), "is_complete_overridden": w["is_complete"] is not None,
             "total_books": total, "manual_total": w["total_books"], "announced": len(books) - len(out), "read": read, "left": n_left, "downloaded": have,
             "ready": ready, "hours_ready": round(sum((b["hours"] or 0) * (1 - b["progress"]) for b in left if b["downloaded"]), 1),
-            "missing": missing, "next": nxt and {k: nxt[k] for k in ("position", "title", "downloaded", "progress")}, "stage": stage,
+            "source": w["source"], "missing": missing, "on_kindle": on_kindle, "next": nxt and {k: nxt[k] for k in ("position", "title", "downloaded", "progress")}, "stage": stage,
             "score": score, "unmatched_files": [it["title"] for it in extra], "books": books, "series_id": w["series_id"],
             "hardcover_series_id": w["hardcover_series_id"], "hardcover_name": w["hardcover_name"], "hardcover_slug": w["hardcover_slug"],
             "match_status": w["match_status"], "last_synced_at": w["last_synced_at"]}

@@ -34,6 +34,7 @@ curl -s localhost:8000/api/summary | jq .whats_next
 Fields you can set: `name`, `author`, `category`, `desire` (1–5; 1 = not interested: hidden and never looked up while the status is `want` or `waiting`), `status` (`want` `reading` `waiting` `done` `dropped`), `notes`,
 `tags` (relationship types or other labels),
 `total_books` (only used while Hardcover has no book list), `is_complete` (is the *series* finished; `null` = use Hardcover's answer).
+`source` (`kindle` = you have the series on Kindle/Audible, so nothing needs downloading; `null` = Audiobookshelf).
 When adding, also `kind` (`series` or `book`) and `hardcover_series_id`.
 
 Fields worked out for you:
@@ -43,9 +44,10 @@ Fields worked out for you:
 | `total_books`, `announced` | Main-series books already out / not out yet |
 | `read`, `left` | Read on Goodreads or finished on Audiobookshelf / still to read |
 | `downloaded`, `ready` | On Audiobookshelf / on Audiobookshelf and unread |
-| `missing` | Unread books not on Audiobookshelf |
+| `missing` | Unread books still to download: not on Audiobookshelf. Always empty when `source` is `kindle` |
+| `on_kindle` | With `source` `kindle`: the unread books that aren't on Audiobookshelf |
 | `next` | The next unread book |
-| `stage` | `ready` everything left is downloaded · `partial` the next book is · `needed` the next book isn't · `caught_up` · `unknown` no book list yet |
+| `stage` | `ready` everything left is downloaded · `kindle` everything left is downloaded or on Kindle/Audible · `partial` the next book is · `needed` the next book isn't · `caught_up` · `unknown` no book list yet |
 | `books` | Every book with `position`, `title`, `released`, `read`, `downloaded`, `progress` |
 | `match_status` | `pending` (being looked up), `matched`, `manual`, or `unmatched` (needs a link, below) |
 
@@ -68,6 +70,9 @@ curl -s localhost:8000/api/want | jq '.[] | select(.status != "done" and .status
 curl -s 'localhost:8000/api/want?complete=yes&stage=ready' | jq '.[].name'
 curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"desire": 1}'
 curl -s 'localhost:8000/api/want?hidden=only' | jq '.[] | {id, name}'
+
+# On Kindle/Audible: nothing to download (null puts it back to Audiobookshelf)
+curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"source": "kindle"}'
 
 # Change or finish an entry
 curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"desire": 5, "notes": "after Dune"}'

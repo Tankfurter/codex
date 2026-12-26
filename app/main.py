@@ -512,6 +512,7 @@ class WantNew(BaseModel):
     tags: str | None = Field(None, description="relationship types or any other labels")
     total_books: int | None = Field(None, ge=0, description="only used while Hardcover has no book list for the series")
     is_complete: bool | None = Field(None, description="leave out to use Hardcover's answer")
+    source: Literal["kindle"] | None = Field(None, description="kindle: you have it on Kindle/Audible, so nothing needs downloading")
     hardcover_series_id: int | None = Field(None, description="from /api/want/search; without it the series is matched in the background")
 
 
@@ -526,12 +527,13 @@ class WantEdit(BaseModel):
     tags: str | None = Field(None, description="relationship types or any other labels")
     total_books: int | None = Field(None, ge=0)
     is_complete: bool | None = None
+    source: Literal["kindle"] | None = Field(None, description="kindle: you have it on Kindle/Audible, so nothing needs downloading; null: Audiobookshelf")
 
 
 @app.get("/api/want")
 def want_listing(status: str | None = None, stage: str | None = None, complete: Literal["yes", "no", "unknown"] | None = None,
                  category: str | None = None, q: str | None = None, hidden: Literal["no", "yes", "only"] = "no"):
-    """Your what's-next list, best pick first. stage: ready | partial | needed | caught_up | unknown. complete: is the series finished.
+    """Your what's-next list, best pick first. stage: ready | kindle | partial | needed | caught_up | unknown. complete: is the series finished.
     Series with desire 1 are "not interested" and left out unless you ask with hidden=yes or hidden=only, or search with q."""
     with lock:
         rows = want.listing(conn)
@@ -843,7 +845,7 @@ def hardcover_usage(days: int = 30):
 @app.get("/api/summary")
 def summary():
     """Compact overview for scripts and assistants: top picks, next volumes, listening backlog, sync health. No external calls."""
-    pick = ("id", "name", "author", "category", "desire", "status", "stage", "total_books", "read", "left", "downloaded", "is_complete", "next")
+    pick = ("id", "name", "author", "category", "desire", "status", "stage", "source", "total_books", "read", "left", "downloaded", "is_complete", "next")
     with lock:
         wl, lib, r = want.listing(conn), abs_.library(conn), series.build_radar(conn)
         want.flag_downloaded(conn, r["up_next"])

@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS want_list (
     tags           TEXT,                               -- relationship types etc., free text
     total_books    INTEGER,                            -- typed by you; used when Hardcover has no book list
     is_complete    INTEGER,                            -- your override; NULL = whatever Hardcover says
+    source         TEXT,                               -- where you get it: NULL = Audiobookshelf, kindle = nothing to download
     series_id      INTEGER REFERENCES tracked_series(id) ON DELETE SET NULL,
     added_at       TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
@@ -257,7 +258,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     have = {r["name"] for r in conn.execute("PRAGMA table_info(tracked_series)")}
     if "source" not in have:  # library = you've read it; want = only on the what's-next list
         conn.execute("ALTER TABLE tracked_series ADD COLUMN source TEXT NOT NULL DEFAULT 'library'")
-    for table, col, typ in (("want_list", "tags", "TEXT"), ("abs_items", "started_at", "INTEGER")):
+    for table, col, typ in (("want_list", "tags", "TEXT"), ("want_list", "source", "TEXT"), ("abs_items", "started_at", "INTEGER")):
         if col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     conn.execute("CREATE INDEX IF NOT EXISTS books_series ON books(series_id)")

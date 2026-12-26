@@ -26,7 +26,7 @@ from .goodreads import ws
 log = logging.getLogger("codex")
 TAB = "What's next"
 STATUS = {"want": "Want to read", "reading": "Reading", "waiting": "Waiting for release", "done": "Done", "dropped": "Dropped"}
-STAGE = {"ready": "All downloaded", "partial": "Next one downloaded", "needed": "Need to download", "caught_up": "Nothing left to read", "unknown": ""}
+STAGE = {"ready": "All downloaded", "kindle": "On Kindle/Audible", "partial": "Next one downloaded", "needed": "Need to download", "caught_up": "Nothing left to read", "unknown": ""}
 # column title -> field; the first group can be edited in the sheet, the rest is filled in by the app
 EDITABLE = {"Series": "name", "Author": "author", "Status": "status", "Desire": "desire", "Category": "category",
             "Relationship types": "tags", "Notes": "notes", "Series complete": "is_complete", "Books out": "total_books"}
