@@ -295,8 +295,7 @@ HEADERS = {
     "desire": ("desire", "priority", "interest", "want", "rank", "desire to read", "score", "rating"),
     "status": ("status", "my status", "read status"),
     "notes": ("notes", "note", "comments", "comment", "details", "description"),
-    "tags": ("relationship types", "types of relationships", "types of relationships and content",
-             "types of relationshps and content", "relationships", "tags"),
+    "tags": ("relationship types", "types of relationships", "relationships", "tags"),
 }
 YES = {"y", "yes", "true", "x", "1", "complete", "completed", "finished", "done", "✓", "✔", "✅"}
 NO = {"n", "no", "false", "0", "ongoing", "incomplete", "in progress", "not complete", "unfinished"}
@@ -311,7 +310,9 @@ def parse_sheet(text: str) -> dict:
         raise ValueError("Nothing to import")
     cols, ignored = {}, []
     for i, h in enumerate(grid[0]):
-        field = next((f for f, names in HEADERS.items() if normalize_key(h) in names and f not in cols), None)
+        k = normalize_key(h)
+        k = "types of relationships" if k.startswith("types of relationsh") else k  # whatever else the title goes on to say
+        field = next((f for f, names in HEADERS.items() if k in names and f not in cols), None)
         if field:
             cols[field] = i
         elif h.strip():

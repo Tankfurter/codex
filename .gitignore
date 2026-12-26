@@ -2,6 +2,10 @@
 .env
 .env.*
 !.env.example
+.private-words
+*.pem
+*.key
+*.bundle
 
 # Your reading data: database, backups, imports and exports
 data/

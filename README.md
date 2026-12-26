@@ -16,7 +16,7 @@ Python (FastAPI) and SQLite, with a plain JavaScript front end. No build step.
 You need Docker with Compose.
 
 ```sh
-git clone git@github.com:Tankfurter/codex.git
+git clone https://github.com/Tankfurter/codex.git
 cd codex
 cp .env.example .env      # then add your keys; all are optional
 mkdir -p data             # create it yourself, or Docker makes it root-owned and the app can't write to it
@@ -135,6 +135,15 @@ python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/uvicorn app.main:app --reload --port 8000
 .venv/bin/python -m pytest -q       # no network, never touches data/; the sheet tests need Node.js
 ```
+
+Before you commit, switch on the privacy check (once per clone):
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It refuses to commit or push `.env`, `data/`, databases, exports, anything that looks like a key, the values in your own `.env`, and any
+phrase you list in `.private-words` (git-ignored, one per line).
 
 `AGENTS.md` has notes for AI coding assistants.
 
