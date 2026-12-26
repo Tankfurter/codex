@@ -11,7 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -85,6 +85,18 @@ def usage(days: int = 30) -> dict:
     today = next((r for r in rows if r[0] == _today()), (_today(), 0, 0))
     return {"today": today[1], "cached_today": today[2], "daily_limit": DAILY_LIMIT,
             "days": [{"day": d, "calls": n, "cached": k} for d, n, k in rows]}
+
+
+def main_author(s: dict) -> str | None:
+    """Who wrote most of a series' books. Hardcover leaves the author of some series empty, but not of their books."""
+    names = Counter()
+    for bs in s.get("book_series") or []:
+        for c in (bs.get("book") or {}).get("contributions") or []:
+            if c.get("contribution") in (None, "", "Author") and (name := (c.get("author") or {}).get("name")):
+                names[name] += 1
+                break  # the first one named is the main author
+    top = names.most_common(2)
+    return top[0][0] if top and (len(top) == 1 or top[0][1] > top[1][1]) else None
 
 
 class HardcoverClient:
@@ -203,11 +215,16 @@ class HardcoverClient:
             id name slug books_count primary_books_count is_completed author { name }
             book_series(where: {book: {compilation: {_eq: false}, book_status_id: {_eq: 1}}},
                         order_by: {position: asc_nulls_last}) {
-              position details book { id title slug release_date release_year users_count } } } }"""
+              position details book { id title slug release_date release_year users_count
+                contributions(limit: 3) { contribution author { name } } } } } }"""
         if tags:
-            q = q.replace("release_year users_count }", "release_year users_count cached_tags }")
+            q = q.replace("release_year users_count\n", "release_year users_count cached_tags\n")
         data = self.query(q, {"ids": ids})
-        return data.get("series") or []
+        out = data.get("series") or []
+        for s in out:
+            if not (s.get("author") or {}).get("name") and (name := main_author(s)):
+                s["author"] = {"name": name}
+        return out
 
     def about_series(self, ids: list[int]) -> dict[int, dict]:
         """Blurb, rating and cover for many series in one call; the first book speaks for the series when it has no text of its own."""

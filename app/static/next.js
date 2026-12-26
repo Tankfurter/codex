@@ -185,7 +185,7 @@ function wantTable() {
     const st = STAGE[e.stage], unmatched = e.kind === "series" && e.match_status === "unmatched";
     return `<tr class="${e.hidden ? "ignored" : ""}"><td data-v="${e.desire}">${heat(e)}</td>
       <td data-v="${esc(e.name)}">${panelLink(e)}${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
-        <div class="sub">${esc(e.author || "unknown author")}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<div class="small clamp">${esc(e.notes)}</div>` : ""}</td>
+        <div class="sub">${e.author ? esc(e.author) : `unknown author <button class="linkish" data-w="fix" data-id="${e.id}">Fix</button>`}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<button class="note-peek small" data-w="note" data-id="${e.id}" title="${esc(e.notes)}" aria-label="Edit your note: ${esc(e.notes)}"><span class="clamp">${esc(e.notes)}</span></button>` : `<button class="note-peek small muted" data-w="note" data-id="${e.id}">+ Add a note</button>`}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
       <td data-v="${e.ready}">${unmatched && e.stage !== "kindle" ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
@@ -199,7 +199,7 @@ function wantTable() {
   <div class="legend"><span><i style="background:var(--s1)"></i>read</span><span><i style="background:var(--s3)"></i>downloaded, unread</span><span><i style="background:var(--s5)"></i>on Kindle/Audible, unread</span><span><i style="background:var(--empty);box-shadow:inset 0 0 0 1px var(--axis)"></i>not downloaded</span></div>`;
 }
 // ------------------------------------------------------------ series panel ---
-let panelId = null;
+let panelId = null, fixId = null;  // fixId: the series whose "Correct" form is open
 const ABOUT = new Map();  // want id -> blurb, cover, rating
 const panelLink = e => `<button class="linkish" data-w="panel" data-id="${e.id}">${esc(e.name)}</button>`;
 function openPanel(id) {
@@ -207,13 +207,47 @@ function openPanel(id) {
   if (!d) {
     d = document.createElement("dialog"); d.id = "panel"; d.innerHTML = "<div></div>"; document.body.append(d);
     d.addEventListener("click", e => { if (e.target === d) d.close(); });  // a click outside closes it
-    d.addEventListener("close", () => { panelId = null; document.body.append($("#toast")); });
+    d.addEventListener("close", () => { const id = panelId; panelId = fixId = null; document.body.append($("#toast")); closeNote(id); });
   }
   panelId = id; drawPanel(); d.scrollTop = 0;
   if (!d.open) d.showModal();
   d.append($("#toast"));  // messages would otherwise sit behind the panel
   if (!ABOUT.has(id)) api("GET", `/api/want/${id}/about`).then(a => ABOUT.set(id, a), () => ABOUT.set(id, {})).then(() => { if (panelId === id) drawAbout(); });
 }
+// ---- your note on a series: saved while you type, kept as a draft until the server has it
+const NOTE_MAX = 4000, DRAFTS = new Map();  // want id -> text not saved yet
+let noteTimer = null, noteSaving = Promise.resolve(true);
+function noteState(id, text, bad) { const s = $("#p-note-state"); if (s && panelId === id) { s.textContent = text; s.style.color = bad ? "var(--neg)" : ""; } }
+function saveNote(id) {
+  clearTimeout(noteTimer);
+  return noteSaving = noteSaving.then(async () => {  // one at a time, so an older text never lands last
+    if (!DRAFTS.has(id)) return true;
+    const text = DRAFTS.get(id);
+    noteState(id, "Saving…");
+    try { await api("PATCH", `/api/want/${id}`, { notes: text.trim() || null }); }
+    catch (err) { noteState(id, `Not saved: ${err.message}`, true); return false; }
+    if (DRAFTS.get(id) === text) DRAFTS.delete(id);
+    const e = WANT?.find(x => x.id === id);
+    if (e) e.notes = text.trim() || null;
+    noteState(id, DRAFTS.has(id) ? "Saving…" : "Saved");
+    return true;
+  });
+}
+async function closeNote(id) {
+  if (!DRAFTS.has(id)) { if ($("#want-table") && WANT) drawWant(); return; }
+  if (!await saveNote(id)) toast("Your note couldn't be saved. It's still there if you open the series again.", 8000);
+  if ($("#want-table") && WANT) drawWant();
+}
+document.addEventListener("input", ev => {
+  if (ev.target.id !== "p-note") return;
+  const id = +ev.target.dataset.id;
+  DRAFTS.set(id, ev.target.value); noteState(id, "Typing…");
+  clearTimeout(noteTimer); noteTimer = setTimeout(() => saveNote(id), 800);
+});
+window.addEventListener("pagehide", () => {  // closing the tab mid-sentence
+  for (const [id, text] of DRAFTS) fetch(`/api/want/${id}`, { method: "PATCH", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes: text.trim() || null }) });
+});
+document.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.target.id === "fix-author") { ev.preventDefault(); $('[data-w="author-save"]').click(); } });
 function drawAbout() {
   const a = ABOUT.get(panelId), img = $("#p-cover"), box = $("#p-about");
   if (!a || !box) return;
@@ -226,18 +260,26 @@ function drawPanel() {
   if (!d || panelId == null) return;
   if (!e) return d.close();
   const st = STAGE[e.stage], unmatched = e.kind === "series" && e.match_status === "unmatched", keep = d.scrollTop;
+  const typing = document.activeElement?.id === "p-note" ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const line = (b, tail) => `<div><span class="muted">${b.position == null ? "" : num(b.position)}</span> ${esc(b.title)} <span class="small muted">${tail}</span></div>`;
   const out = e.books.filter(b => b.released), have = out.filter(b => b.downloaded && !b.read), read = out.filter(b => b.read), soon = e.books.filter(b => !b.released);
   const sec = (title, n, html, note = "") => n ? `<section><h4>${title} <span class="muted">${n}</span></h4>${note}${html}</section>` : "";
-  const pick = e.series_id && (unmatched || e.match_status !== "pending") ? `<details ${unmatched ? "open" : ""}><summary class="small muted">${unmatched ? "Pick the right series on Hardcover" : "Wrong series? Change the Hardcover link"}</summary>
-    <div class="linker"><input id="q-${e.series_id}" class="search slim" value="${esc(e.name)}" aria-label="Search Hardcover"><button class="mini" data-act="find" data-id="${e.series_id}">Find on Hardcover</button><div id="cand-${e.series_id}"></div></div></details>` : "";
+  const fix = fixId === e.id || unmatched ? `<section class="fix"><h4>Correct this series</h4>
+    <label class="small" for="fix-author">Author</label>
+    <div class="toolbar"><input id="fix-author" class="search slim" list="authors" value="${esc(e.author)}" placeholder="Author" data-id="${e.id}"><button class="mini" data-w="author-save" data-id="${e.id}">Save author</button></div>
+    <datalist id="authors">${uniq(WANT, x => x.author).map(([a]) => `<option value="${esc(a)}">`).join("")}</datalist>
+    ${e.series_id ? `<div class="small" style="margin-top:8px">${unmatched ? "Not found on Hardcover. Search for it:" : "Wrong books, or some missing? Search Hardcover again:"}</div>
+    <div class="linker"><input id="q-${e.series_id}" class="search slim" value="${esc(e.name)}" aria-label="Series name"><input id="qa-${e.series_id}" class="search slim" value="${esc(e.author)}" placeholder="Author (optional)" aria-label="Author to search for"><button class="mini" data-act="find" data-id="${e.series_id}">Search Hardcover</button><div id="cand-${e.series_id}"></div></div>` : ""}</section>` : "";
   const complete = e.is_complete == null ? "unknown if complete" : e.is_complete ? "series complete" : "series ongoing";
   d.setAttribute("aria-label", e.name);
   d.firstElementChild.innerHTML = `<button class="mini p-close" data-w="panel-close" aria-label="Close">✕</button>
-    <header><img id="p-cover" alt="" hidden><div><h3>${esc(e.name)}</h3><div class="muted">${esc(e.author || "unknown author")}${e.category ? ` · ${esc(e.category)}` : ""}</div>
+    <header><img id="p-cover" alt="" hidden><div><h3>${esc(e.name)}</h3><div class="muted">${esc(e.author || "unknown author")}${e.category ? ` · ${esc(e.category)}` : ""} <button class="linkish small" data-w="fix" data-id="${e.id}" aria-expanded="${!!fix}">${e.author ? "Edit" : "Add the author"}</button></div>
       <div style="margin:8px 0">${heat(e)}</div>
       <div>${pill(st[0], st[1])} ${pill(complete)} ${pill(STATUS[e.status].toLowerCase())}</div>
       <div class="small" style="margin-top:8px">${[e.hardcover_slug ? hcSeries(e.hardcover_slug, "View on Hardcover ↗") : "", unmatched ? `<span class="muted">Not found on Hardcover</span>` : ""].join("")}</div></div></header>
+    ${fix}
+    <section class="p-note"><h4><label for="p-note">Your notes</label> <span class="small muted" id="p-note-state" role="status"></span></h4>
+      <textarea class="search" id="p-note" rows="4" maxlength="${NOTE_MAX}" data-id="${e.id}" placeholder="Your thoughts on this series: why you gave it that rating, which books are missing…">${esc(DRAFTS.get(e.id) ?? e.notes ?? "")}</textarea></section>
     <div class="p-stats"><div><b>${e.total_books ?? "?"}</b>books out</div><div><b>${e.downloaded}</b>downloaded</div><div><b>${e.missing.length}</b>to download</div>${e.source === "kindle" ? `<div><b>${e.on_kindle.length}</b>on Kindle/Audible</div>` : ""}<div><b>${e.read}</b>read</div><div><b>${e.hours_ready ? hrs(e.hours_ready) : "—"}</b>ready to hear</div></div>
     <div style="margin-top:14px">${kindleBox(e)}</div>
     ${sec("On Kindle/Audible, not read", e.on_kindle.length, e.on_kindle.map(m => line({ position: m.title ? m.position : null, title: dlName(e, m) }, "")).join(""))}
@@ -247,11 +289,10 @@ function drawPanel() {
     ${sec("Not out yet", soon.length, soon.map(b => line(b, b.release_date ? `out ${esc(b.release_date)}` : "date unknown")).join(""))}
     ${sec("Also on Audiobookshelf", e.unmatched_files.length, e.unmatched_files.map(t => `<div>${esc(t)}</div>`).join(""), `<p class="small muted">Files without a clear book number. They may cover some of the books above.</p>`)}
     <section><h4>About</h4><div id="p-about"><p class="small muted">Loading…</p></div></section>
-    <section><h4>Your notes</h4><textarea class="search" rows="4" placeholder="Notes" aria-label="Notes" data-wf="notes" data-id="${e.id}">${esc(e.notes || "")}</textarea>
-      <input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></section>
-    ${pick}
+    <section><h4>Labels</h4><input class="search" value="${esc(e.tags || "")}" placeholder="Relationship types or other labels" aria-label="Labels" data-wf="tags" data-id="${e.id}"></section>
     <footer>${isActive(e) ? `<button class="btn" data-w="done" data-id="${e.id}">Mark as done</button>` : `<button class="btn" data-w="restore" data-id="${e.id}" data-desire="${e.desire > 1 ? "keep" : ""}">Bring back</button>`}<button class="btn" data-w="remove" data-id="${e.id}">Remove</button></footer>`;
   drawAbout(); d.scrollTop = keep;
+  if (typing) { const t = $("#p-note"); t.focus({ preventScroll: true }); t.setSelectionRange(...typing); }
 }
 card({
   tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort and use the menus under it to filter. Click a series for its books and details.",
@@ -417,6 +458,20 @@ async function wantAct(el) {
   };
   try {
     if (a === "panel") return openPanel(id);
+    if (a === "note") { openPanel(id); const t = $("#p-note"); t.focus(); return t.setSelectionRange(t.value.length, t.value.length); }
+    if (a === "fix") {
+      fixId = fixId === id && panelId === id ? null : id;
+      if (panelId === id) drawPanel(); else openPanel(id);
+      return $("#fix-author")?.focus();
+    }
+    if (a === "author-save") {
+      const author = $("#fix-author").value.trim(), e = WANT.find(x => x.id === id);
+      if (author !== e.author) {
+        const r = await api("PATCH", `/api/want/${id}`, { author });
+        toast(r.author ? `${r.name} is by ${r.author}.` : "Author cleared.");
+      }
+      fixId = null;
+    }
     if (a === "panel-close") return $("#panel").close();
     if (a === "pick") {
       const r = found[el.dataset.src][+el.dataset.i];

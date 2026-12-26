@@ -79,7 +79,7 @@ curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' 
 curl -s -X PATCH localhost:8000/api/want/12 -H 'Content-Type: application/json' -d '{"status": "done"}'
 ```
 
-Fix a wrong or missing match using the entry's `series_id`: `GET /api/series/{series_id}/candidates?q=` (HC 1–2), then
+Fix a wrong or missing match using the entry's `series_id`: `GET /api/series/{series_id}/candidates?q=&author=` (HC 1–2), then
 `POST /api/series/{series_id}/link` with `{"hardcover_series_id": 123}` (HC 1).
 
 ## Audiobookshelf

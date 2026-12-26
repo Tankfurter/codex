@@ -295,9 +295,10 @@ async function findCandidates(el) {
   box.innerHTML = `<span class="small muted">Searching Hardcover…</span>`;
   try {
     const q = $(`#q-${id}`)?.value;
-    const r = await (await fetch(`/api/series/${id}/candidates${q ? `?q=${encodeURIComponent(q)}` : ""}`)).json();
+    const by = $(`#qa-${id}`), p = new URLSearchParams({ ...(q && { q }), ...(by && { author: by.value.trim() }) });
+    const r = await (await fetch(`/api/series/${id}/candidates?${p}`)).json();
     if (!Array.isArray(r)) throw new Error(r.detail || "search failed");
-    box.innerHTML = r.length ? r.slice(0, 6).map(c => `<div class="cand">${hcSeries(c.slug, esc(c.name))} <span class="small muted">${esc(c.author)} · ${c.books ?? "?"} books · score ${c.score}</span>
+    box.innerHTML = r.length ? r.slice(0, 6).map(c => `<div class="cand">${hcSeries(c.slug, esc(c.name))} <span class="small muted">${esc(c.author || "no author listed")} · ${c.books ?? "?"} books · score ${c.score}</span>
       <button class="mini" data-act="link" data-id="${id}" data-hc="${c.id}">Link</button></div>`).join("") : `<span class="small muted">No candidates — try a different search.</span>`;
   } catch (e) { box.innerHTML = `<span class="small" style="color:var(--neg)">${esc(e.message)}</span>`; }
 }

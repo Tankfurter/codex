@@ -99,6 +99,29 @@ def test_on_kindle_needs_no_downloads(conn):
     assert e["stage"] == "partial" and [m["position"] for m in e["missing"]] == [3] and e["on_kindle"] == []
 
 
+def test_author_comes_from_the_books_when_the_series_has_none(monkeypatch):
+    by = lambda *names: {"book": {"contributions": [{"contribution": c, "author": {"name": n}} for c, n in names]}}
+    data = [{"id": 1, "author": None, "book_series": [by((None, "A. Writer"), ("Author", "B. Other")), by(("Narrator", "N"), ("Author", "A. Writer")), by(("Author", "B. Other"))]},
+            {"id": 2, "author": {"name": "Known"}, "book_series": [by(("Author", "X"))]}, {"id": 3, "author": None, "book_series": [by(("Author", "X")), by(("Author", "Y"))]}]
+    c, sent = hardcover.HardcoverClient("t"), []
+    monkeypatch.setattr(c, "query", lambda q, v, **k: sent.append(q) or {"series": data})
+    assert [(s["author"] or {}).get("name") for s in c.fetch_series_batch([1, 2, 3], tags=True)] == ["A. Writer", "Known", None]  # a tie says nothing
+    assert "cached_tags" in sent[0] and "contributions" in sent[0] and sent[0].count("{") == sent[0].count("}")
+
+
+def test_correcting_the_author(conn):
+    wid = want.add(conn, "Saga", hardcover_series_id=99, hc_data=hc_series(author=None))
+    e = want.listing(conn)[0]
+    assert e["author"] == ""
+    want.update(conn, wid, {"author": "A. Writer"})
+    assert want.listing(conn)[0]["author"] == "A. Writer"
+    assert tuple(conn.execute("SELECT author, normalized_key FROM tracked_series").fetchone()) == ("A. Writer", "saga|a writer")
+    want.relinked(conn, e["series_id"], "Someone", "New Name")
+    assert want.listing(conn)[0]["author"] == "A. Writer"  # typed by you: kept
+    want.relinked(conn, e["series_id"], "A. Writer", "New Name")
+    assert want.listing(conn)[0]["author"] == "New Name"
+
+
 def test_wanted_series_stay_off_the_radar_until_started(conn):
     wid = want.add(conn, "Saga", "A. Writer", hardcover_series_id=99, hc_data=hc_series())
     r = series.build_radar(conn)
