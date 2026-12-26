@@ -2,14 +2,45 @@
 
 # Codex
 
-A self-hosted app for your reading life. It joins your Goodreads exports with [Hardcover](https://hardcover.app) and
-[Audiobookshelf](https://www.audiobookshelf.org) to show:
+**Know what you've read, what's coming, and what to listen to next.**
 
-* **Reading stats**: yearly race, calendars, bookshelf, ratings, authors, library and to-read pile, and what changed between exports.
-* **Series radar**: books that are out now or announced in every series you've read.
-* **What's next**: the series you want to read, what's ready to start, and what still needs downloading.
+Codex is a self-hosted app for people who read a lot of series. Goodreads knows what you've read, [Hardcover](https://hardcover.app) knows
+which books exist, and [Audiobookshelf](https://www.audiobookshelf.org) knows which audiobooks you have. Codex joins the three, so one page
+can answer questions none of them can alone: which series can I start tonight, which books am I still missing, and did a new
+volume come out in something I was reading?
 
-Python (FastAPI) and SQLite, with a plain JavaScript front end. No build step.
+It runs on your own computer or home server, and your data stays there. Hardcover and Audiobookshelf are both optional: with just a
+Goodreads export you still get all the reading stats.
+
+## Features
+
+**Decide what's next**
+* One list of the series you want to read, ranked by how much you want them and whether they're ready to start
+* Download checklist of every audiobook you're still missing, with an **On Kindle/Audible** tick for series you don't need to download
+* Your own notes on every series, saved as you type
+* Popup for each series with its books, description, cover and progress
+* Fix a wrong or missing author, or search Hardcover again, without leaving the page
+
+**Never miss a release**
+* Series radar: books out now or announced in every series you've started
+* Discover: new books by authors you already read
+* A release calendar your phone can subscribe to
+
+**See your reading**
+* Yearly goal and race, finish-date calendar, ratings, authors, eras, genres and moods
+* Missing read dates worked out from the books around them
+* What changed between one Goodreads export and the next
+
+**Keep everything in step**
+* Audiobookshelf progress and downloads, refreshed every hour
+* Two-way Google Sheet sync for the what's-next list
+* Marks nearly finished audiobooks as finished, and lists what to mark as read on Goodreads
+* Pushes shelves, ratings and dates to Hardcover, always with a preview first
+* Exports: a cleaned CSV, and a short text file to give an AI when asking what to read
+* Everything is also available over an [HTTP API](API.md)
+
+More on each of these under [Features in detail](#features-in-detail). Built with Python (FastAPI) and SQLite, with a plain JavaScript
+front end and no build step.
 
 ## Screenshots
 
@@ -114,7 +145,9 @@ All in `.env`. A missing key only switches off the features that need it.
 * `data/`: your database, backups and Goodreads exports. **GitHub is not a backup of these**, so back up `data/` separately.
 * Docker images: they're built from the `Dockerfile`.
 
-## Features
+## Features in detail
+
+### Reading stats and releases
 
 | | |
 |---|---|
@@ -131,14 +164,14 @@ All in `.env`. A missing key only switches off the features that need it.
 | **Sortable tables** | Click any column header to sort; click again to reverse. |
 | **Match picker** | Unmatched series get a *Find on Hardcover* button that lists scored candidates. No need to look up ids by hand. |
 
-## What's next and Audiobookshelf
+### What's next and Audiobookshelf
 
 | | |
 |---|---|
 | **What's next** tab | The series and books you want to read, with desire (1–5; one dot hides it under "Not interested"), category, notes and status. Book counts and "series complete" come from Hardcover, read counts from Goodreads and Audiobookshelf, downloads from Audiobookshelf. Add by search, from suggestions, or by pasting a spreadsheet. |
 | **Audiobooks** tab | Your whole Audiobookshelf library by series: owned, read, left, hours left. |
 | **Clear out "Continue listening"** | Marks books over 85% (adjustable) as finished on Audiobookshelf, dated to when you last played them. Undoable. |
-| **Series panel** | Click a series name for its books (downloaded, left, read, upcoming), description, cover, notes and a Hardcover link. |
+| **Series panel** | Click a series name for its books (downloaded, left, read, upcoming), description, cover and a Hardcover link. **Edit** next to the author corrects the author or searches Hardcover again. **Your notes** are at the top: type your thoughts (up to 4,000 characters) and they save by themselves. The start of a note shows in the list, where you can click it to edit. Search and the Google Sheet include notes too. |
 | **Series radar → What's next** | On "Out now, unread", one click adds the whole series to What's next. |
 | **Download checklist** | On the What's next tab: every book still missing from Audiobookshelf, series by series, with tick boxes and a copy button. Tick **On Kindle/Audible** (here or in the series panel) for a series you have on Kindle/Audible: it leaves the checklist and counts as ready to start. |
 | **Mark these read on Goodreads** | Books finished on Audiobookshelf that your latest Goodreads export doesn't have as read, with finish dates. |

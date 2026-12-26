@@ -122,7 +122,22 @@ def update(conn, wid: int, changes: dict) -> None:
     if sets:
         sets["updated_at"] = utc_now()
         conn.execute(f"UPDATE want_list SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), wid))
+        if sets.get("author") and row["series_id"]:  # so matching, and a later Goodreads import, know the author too
+            t = conn.execute("SELECT * FROM tracked_series WHERE id = ? AND source = 'want'", (row["series_id"],)).fetchone()
+            key = t and series_key(t["name"], sets["author"])
+            if t and not conn.execute("SELECT 1 FROM tracked_series WHERE normalized_key = ? AND id != ?", (key, t["id"])).fetchone():
+                conn.execute("UPDATE tracked_series SET author = ?, normalized_key = ? WHERE id = ?", (sets["author"], key, t["id"]))
         conn.commit()
+
+
+def relinked(conn, series_id: int, old_author: str, new_author: str) -> None:
+    """A series now points to another one on Hardcover: take over its author, unless you typed a different one yourself."""
+    for w in conn.execute("SELECT id, author FROM want_list WHERE series_id = ?", (series_id,)).fetchall():
+        if new_author and w["author"] in ("", old_author):
+            try:
+                update(conn, w["id"], {"author": new_author})
+            except Duplicate:
+                pass
 
 
 def remove(conn, wid: int) -> None:

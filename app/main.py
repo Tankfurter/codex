@@ -378,13 +378,14 @@ def _client() -> HardcoverClient:
 
 
 @app.get("/api/series/{sid}/candidates")
-def candidates(sid: int, q: str | None = None):
+def candidates(sid: int, q: str | None = None, author: str | None = None):
+    """Hardcover series that could be this one, best first. q and author replace the stored name and author."""
     with lock:
         row = conn.execute("SELECT name, author FROM tracked_series WHERE id = ?", (sid,)).fetchone()
     if not row:
         raise HTTPException(404, "No such series")
     try:
-        return series.series_candidates(_client(), q or row["name"], row["author"])
+        return series.series_candidates(_client(), q or row["name"], row["author"] if author is None else author)
     except HardcoverError as e:
         raise HTTPException(502, str(e))
 
@@ -398,7 +399,9 @@ def link(sid: int, body: Link):
     client = _client()
     try:
         with lock:
+            old = conn.execute("SELECT hardcover_author FROM tracked_series WHERE id = ?", (sid,)).fetchone()
             s = series.link_series(conn, client, sid, body.hardcover_series_id)
+            want.relinked(conn, sid, (old and old[0]) or "", (s.get("author") or {}).get("name") or "")
     except (ValueError, HardcoverError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "message": f"Linked to “{s.get('name')}” and fetched its books."}
