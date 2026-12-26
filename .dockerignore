@@ -1,8 +1,12 @@
+.git
 .env
+.env.*
 .venv
 data
+assets
 sample
 tests
 scripts
 **/__pycache__
 .pytest_cache
+*.md

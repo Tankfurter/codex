@@ -1,6 +1,36 @@
+# Secrets: only the empty template belongs in git
 .env
-.venv/
+.env.*
+!.env.example
+
+# Your reading data: database, backups, imports and exports
 data/
+*.db
+*.db-*
+*.sqlite*
+goodreads_library_export*.csv
+
+# Python
+.venv/
+venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
-*.pyc
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Docker: images are built from the Dockerfile; local overrides and saved images stay here
+docker-compose.override.yml
+*.tar
+*.tar.gz
+
+# Editors, OS, logs
+.vscode/
+.idea/
+.claude/settings.local.json
+*.swp
+.DS_Store
+Thumbs.db
+*.log
