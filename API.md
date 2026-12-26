@@ -141,6 +141,7 @@ sheet at once you get a 409 and nothing changes: ask the user, then repeat with 
 | `POST /api/import` | local, then background sync | Goodreads CSV: `curl -F file=@export.csv localhost:8000/api/import` |
 | `POST /api/settings` | local | `{"goal": 100}` books per year |
 | `GET /api/export-clean?rating_mode=round` | local | Cleaned CSV (`round` or `keep`) |
+| `GET /api/export-ai` | local | Reading history as compact text for an AI prompt: one line per series with volumes, rating, last read month |
 
 ## Hardcover sync
 

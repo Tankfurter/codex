@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import abs as abs_, db, hardcover, hcpush, importer, series, sheet, stats, want
+from . import abs as abs_, aiexport, db, hardcover, hcpush, importer, series, sheet, stats, want
 from .goodreads import ws
 from .hardcover import HardcoverClient, HardcoverError, load_token
 
@@ -283,6 +283,15 @@ def export_clean(rating_mode: str = "round"):
 
 
 # ------------------------------------------------------------------- series radar ----
+@app.get("/api/export-ai")
+def export_ai():
+    """Read books as a short text file for an AI chat: one line per series with volumes, rating and last read month."""
+    with lock:
+        text = aiexport.build(conn)
+    return Response(text, media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="reading-history-{date.today()}.txt"'})
+
+
 def _meta():
     job = {k: v for k, v in JOB.items() if k != "last_result"}
     return {"has_token": bool(load_token()), "last_sync": series.last_sync(conn), "job": job,

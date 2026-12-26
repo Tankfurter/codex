@@ -282,7 +282,9 @@ button.linkish:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px
 @media (max-width: 700px) {  /* phone: logo and buttons on one line, tabs in one row to swipe */
   header.top { flex-wrap: wrap; gap: 6px 10px; }
   .brand img { width: 40px; height: 40px; margin: 0; }
-  header.top .actions { order: 2; margin-left: auto; }
+  header.top .actions { order: 2; margin-left: auto; gap: 5px; }
+  header.top .actions :is(.btn, .ghost) { padding: 6px 8px; font-size: 12.5px; white-space: nowrap; }
+  header.top :is(.wide-only, #sync-state:empty) { display: none; }
   header.top #last-import { display: none; }
   header.top #tabs { order: 3; flex: 1 0 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   header.top #tabs button { flex: none; }
