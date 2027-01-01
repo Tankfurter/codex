@@ -134,7 +134,7 @@ All in `.env`. A missing key only switches off the features that need it.
 |---|---|
 | `HARDCOVER_API_KEY` | Series, release dates, genres ([how to get it](#hardcover)) |
 | `ABS_URL`, `ABS_API_TOKEN` | Your Audiobookshelf server and API key ([how to get it](#audiobookshelf)) |
-| `ABS_LIBRARIES` | Library names or ids, comma-separated. Blank = all book libraries |
+| `ABS_LIBRARIES` | Library names or ids, comma-separated. Blank = all book libraries. Any others are left out of Codex completely |
 | `AUTO_SYNC_HOURS` | Hours between Hardcover syncs (24; `0` = off) |
 | `ABS_SYNC_MINUTES` | Minutes between Audiobookshelf refreshes (60; `0` = off) |
 | `HARDCOVER_DAILY_LIMIT` | Safety cap on Hardcover calls per day (1000; `0` = off) |
@@ -168,7 +168,7 @@ All in `.env`. A missing key only switches off the features that need it.
 
 | | |
 |---|---|
-| **What's next** tab | The series and books you want to read, with desire (1–5; one dot hides it under "Not interested"), category, notes and status. Book counts and "series complete" come from Hardcover, read counts from Goodreads and Audiobookshelf, downloads from Audiobookshelf. Add by search, from suggestions, or by pasting a spreadsheet. |
+| **What's next** tab | The series and books you want to read, with desire (1–5; one dot hides it under "Not interested"), category, notes and status. Book counts and "series complete" come from Hardcover, read counts from Goodreads and Audiobookshelf, downloads from Audiobookshelf. Add by search, from suggestions, or by pasting a spreadsheet. **Copy titles** copies the series names in the current view (search, filters and sort order included), one per line, to paste into an AI chat. |
 | **Audiobooks** tab | Your whole Audiobookshelf library by series: owned, read, left, hours left. |
 | **Clear out "Continue listening"** | Marks books over 85% (adjustable) as finished on Audiobookshelf, dated to when you last played them. Undoable. |
 | **Series panel** | Click a series name for its books (downloaded, left, read, upcoming), description, cover and a Hardcover link. **Edit** next to the author corrects the author or searches Hardcover again. **Your notes** are at the top: type your thoughts (up to 4,000 characters) and they save by themselves. The start of a note shows in the list, where you can click it to edit. Search and the Google Sheet include notes too. |
