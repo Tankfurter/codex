@@ -15,6 +15,12 @@ async function api(method, url, body) {
   if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : Array.isArray(j.detail) ? j.detail.map(d => d.msg).join("; ") : r.statusText);
   return j;
 }
+function copyText(text, done) {
+  const t = document.createElement("textarea");
+  t.value = text; t.readOnly = true; t.style.cssText = "position:fixed;top:0;opacity:0"; document.body.append(t); t.select();
+  const ok = document.execCommand("copy"); t.remove();  // works on plain http too
+  toast(ok ? done : "Your browser blocked the copy.");
+}
 const num = p => p == null ? "?" : `#${+p}`;
 const hrs = h => h >= 100 ? `${fmt(Math.round(h))} h` : `${h} h`;
 const pill = (text, color) => `<span class="pill" ${color ? `style="background:color-mix(in srgb, var(--${color}) 22%, transparent)"` : ""}>${text}</span>`;
@@ -78,7 +84,7 @@ function wantTiles() {
 }
 card({
   tab: "next", span: 12, plain: true,
-  async html() { await loadWant(); return `<div class="tiles" id="want-tiles">${wantTiles()}</div>`; },
+  async html() { await loadWant(); return `<div class="tiles" id="want-tiles" data-compact>${wantTiles()}</div>`; },
   after(el) { el.addEventListener("click", e => { const b = e.target.closest("[data-wview]"); if (b) { wantView = b.dataset.wview; refreshWantLocal(); } }); },
 });
 function refreshWantLocal() {
@@ -138,16 +144,19 @@ function bookMeter(e) {
 // One menu per column. options(rows) -> [[value, label]], test(entry, value). Filters and sorting survive every redraw.
 const uniq = (rows, f) => [...new Set(rows.map(f).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map(v => [v, v]);
 const COLS = [
-  { h: "Desire", all: "Any", options: () => [["5", "5"], ["4", "4 or more"], ["3", "3 or more"], ["low", "1 or 2"]], test: (e, v) => v === "low" ? e.desire < 3 : e.desire >= +v },
+  { h: "Desire", all: "Desire", options: () => [["5", "5"], ["4", "4 or more"], ["3", "3 or more"], ["low", "1 or 2"]], test: (e, v) => v === "low" ? e.desire < 3 : e.desire >= +v },
   { h: "Series", all: "Any author", options: r => uniq(r, e => e.author), test: (e, v) => e.author === v },
-  { h: "Category", all: "Any", options: r => [["-", "No category"], ...uniq(r, e => e.category)], test: (e, v) => v === "-" ? !e.category : e.category === v },
-  { h: "Books", all: "Any", options: () => [["new", "Not started"], ["mid", "Part read"], ["left", "Some left to read"], ["none", "Nothing left"]],
+  { h: "Category", all: "Any category", options: r => [["-", "No category"], ...uniq(r, e => e.category)], test: (e, v) => v === "-" ? !e.category : e.category === v },
+  { h: "Books", all: "Any progress", options: () => [["new", "Not started"], ["mid", "Part read"], ["left", "Some left to read"], ["none", "Nothing left"]],
     test: (e, v) => v === "new" ? !e.read : v === "mid" ? e.read > 0 && e.left > 0 : v === "left" ? e.left !== 0 : e.left === 0 },
-  { h: "Audiobooks", all: "Any", options: () => [...["ready", "partial", "needed", "caught_up"].map(k => [k, STAGE[k][0][0].toUpperCase() + STAGE[k][0].slice(1)]), ["kindle", "On Kindle/Audible"], ["zero", "None downloaded"], ["nohc", "Not on Hardcover"]],
+  { h: "Audiobooks", all: "Any download", options: () => [...["ready", "partial", "needed", "caught_up"].map(k => [k, STAGE[k][0][0].toUpperCase() + STAGE[k][0].slice(1)]), ["kindle", "On Kindle/Audible"], ["zero", "None downloaded"], ["nohc", "Not on Hardcover"]],
     test: (e, v) => v === "kindle" ? e.source === "kindle" : v === "zero" ? !e.downloaded : v === "nohc" ? e.match_status === "unmatched" : e.stage === v },
-  { h: "Series complete", all: "Any", options: () => [["yes", "Complete"], ["no", "Ongoing"], ["?", "Unknown"]], test: (e, v) => v === "?" ? e.is_complete == null : e.is_complete === (v === "yes") },
-  { h: "Status", all: "Any", options: r => Object.entries(STATUS).filter(([k]) => r.some(e => e.status === k)), test: (e, v) => e.status === v },
+  { h: "Series complete", all: "Complete or not", options: () => [["yes", "Complete"], ["no", "Ongoing"], ["?", "Unknown"]], test: (e, v) => v === "?" ? e.is_complete == null : e.is_complete === (v === "yes") },
+  { h: "Status", all: "Any status", options: r => Object.entries(STATUS).filter(([k]) => r.some(e => e.status === k)), test: (e, v) => e.status === v },
 ];
+// Titles exactly as the table shows them: same view, search, filters and sort order.
+const shownTitles = () => [...document.querySelectorAll('#want-table tbody [data-w="panel"]')].map(b => b.textContent);
+const titleCount = n => `${n} title${n === 1 ? "" : "s"}`;
 let wantFilter = {}, wantSort = null;  // {column index: value}, {col, dir}
 document.addEventListener("sorted", e => { if (e.target.matches("table.want")) wantSort = e.detail; });
 function drawWant() {
@@ -156,6 +165,8 @@ function drawWant() {
   const t = $("table.want", box);
   if (t && wantSort) sortTable(t, wantSort.col, wantSort.dir);
   if (t) $(".table-wrap", box).scrollTop = top;
+  const n = shownTitles().length, copy = $("#want-copy");
+  copy.textContent = `Copy ${titleCount(n)}`; copy.disabled = !n;
   if (at != null) $(`[data-wfilter="${at}"]`, box)?.focus();
   drawDownloads();  // hiding or finishing a series changes what to download
   drawPanel();
@@ -185,10 +196,10 @@ function wantTable() {
     const st = STAGE[e.stage], unmatched = e.kind === "series" && e.match_status === "unmatched";
     return `<tr class="${e.hidden ? "ignored" : ""}"><td data-v="${e.desire}">${heat(e)}</td>
       <td data-v="${esc(e.name)}">${panelLink(e)}${e.kind === "book" ? ` <span class="pill">single book</span>` : ""}
-        <div class="sub">${e.author ? esc(e.author) : `unknown author <button class="linkish" data-w="fix" data-id="${e.id}">Fix</button>`}</div>${e.tags ? `<div class="sub">${esc(e.tags)}</div>` : ""}${e.notes ? `<button class="note-peek small" data-w="note" data-id="${e.id}" title="${esc(e.notes)}" aria-label="Edit your note: ${esc(e.notes)}"><span class="clamp">${esc(e.notes)}</span></button>` : `<button class="note-peek small muted" data-w="note" data-id="${e.id}">+ Add a note</button>`}</td>
+        <div class="sub">${[e.author ? esc(e.author) : `unknown author <button class="linkish" data-w="fix" data-id="${e.id}">Fix</button>`, esc(e.tags || ""), e.notes ? "" : `<button class="note-peek muted" data-w="note" data-id="${e.id}">+ Add a note</button>`].filter(Boolean).join(" · ")}</div>${e.notes ? `<button class="note-peek small" data-w="note" data-id="${e.id}" title="${esc(e.notes)}" aria-label="Edit your note: ${esc(e.notes)}"><span class="clamp">${esc(e.notes)}</span></button>` : ""}</td>
       <td data-v="${esc(e.category || "")}"><input class="cell" list="cats" value="${esc(e.category || "")}" placeholder="Add…" aria-label="Category" data-wf="category" data-id="${e.id}"></td>
       <td data-v="${e.left ?? ""}" style="min-width:150px">${bookMeter(e)}</td>
-      <td data-v="${e.ready}">${unmatched && e.stage !== "kindle" ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)} ready` : ""}</div></td>
+      <td data-v="${e.ready}">${unmatched && e.stage !== "kindle" ? pill("not on Hardcover", "s8") : `<span title="${st[2]}">${pill(st[0], st[1])}</span>`}<div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.hours_ready ? ` · ${hrs(e.hours_ready)}` : ""}</div></td>
       <td data-v="${e.is_complete == null ? "" : +e.is_complete}"><select class="cell" data-wf="is_complete" data-id="${e.id}" aria-label="Series complete">
         <option value="" ${e.is_complete_overridden ? "" : "selected"}>${e.is_complete_overridden ? "Ask Hardcover" : e.is_complete == null ? "Unknown" : e.is_complete ? "Complete (auto)" : "Ongoing (auto)"}</option>
         <option value="true" ${e.is_complete_overridden && e.is_complete ? "selected" : ""}>Complete</option><option value="false" ${e.is_complete_overridden && !e.is_complete ? "selected" : ""}>Ongoing</option></select></td>
@@ -295,8 +306,8 @@ function drawPanel() {
   if (typing) { const t = $("#p-note"); t.focus({ preventScroll: true }); t.setSelectionRange(...typing); }
 }
 card({
-  tab: "next", span: 12, title: "What's next", sub: "Give a series one dot to hide it. Sorted by desire, then by how ready it is. Click a column title to sort and use the menus under it to filter. Click a series for its books and details.",
-  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}">${SHEET.connected ? `<span class="spacer"></span><button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}<button class="btn" data-w="to-downloads">Download checklist ↓</button></div><div id="want-table"></div>`; },
+  tab: "next", span: 12, title: "What's next", sub: "Sorted by desire, then by how ready it is. Column titles sort, the menus filter, and a series name opens its details. One dot hides a series.",
+  async html() { await loadWant(); SHEET ??= await api("GET", "/api/sheet/status"); return `<div class="toolbar want-bar"><input class="search" id="want-q" placeholder="Search everything, hidden ones too" aria-label="Search the list" value="${esc(wantQ)}"><button class="btn primary" id="want-copy" data-w="copy-titles" title="Copies the series names shown below, one per line, to paste into an AI chat"></button><span class="spacer"></span>${SHEET.connected ? `<button class="btn" data-w="sheet-sync">Sync with sheet</button>` : ""}<button class="btn" data-w="to-downloads" title="Jump to the download checklist">Checklist ↓</button></div><div id="want-table"></div>`; },
   after(el) {
     $("#want-q", el)?.addEventListener("input", e => { wantQ = e.target.value; drawWant(); });
     drawWant();
@@ -354,8 +365,8 @@ function drawDownloads() {
     const word = { read: "read", have: "downloaded", kindle: "on Kindle/Audible", need: "not downloaded" };
     return `<div class="dl"><div>${panelLink(e)} <span class="sub">${esc(e.author)}</span>
         <div class="dl-chips">${chips.map(([n, c, t]) => `<span class="dl-chip ${c}" title="${esc(t)}: ${word[c]}">${n == null ? "?" : num(n)}</span>`).join("")}</div>
-        <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""}</div>${kindleBox(e)}</div>
-      <div>${e.missing.length ? e.missing.map((m, i) => dlItem(e, m, i)).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
+        <div class="sub">${e.downloaded}${e.total_books ? ` of ${e.total_books}` : ""} downloaded${e.unmatched_files.length ? ` · ${e.unmatched_files.length} more on Audiobookshelf without a clear number: ${e.unmatched_files.map(esc).join("; ")}` : ""} ${kindleBox(e)}</div></div>
+      <div class="dl-items">${e.missing.length ? e.missing.map((m, i) => dlItem(e, m, i)).join("") : `<span class="muted small">Nothing left to download.</span>`}</div></div>`;
   }).join("");
 }
 card({
@@ -381,9 +392,7 @@ card({
     $("#dl-copy", el)?.addEventListener("click", () => {
       const text = dlRows().map(e => [e, e.missing.filter((m, i) => !dlGot.has(dlKey(e, m, i)))]).filter(([, ms]) => ms.length)
         .map(([e, ms]) => `${e.name} (${e.author})\n${ms.map(m => `  ${m.title && m.position != null ? `${num(m.position)} ` : ""}${dlName(e, m)}`).join("\n")}`).join("\n\n");
-      const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select();
-      const ok = document.execCommand("copy"); t.remove();  // works on plain http too
-      toast(ok ? "List copied." : "Your browser blocked the copy.");
+      copyText(text, "List copied.");
     });
     $("#dl-check", el)?.addEventListener("click", async e => {
       e.target.disabled = true; e.target.textContent = "Checking…";
@@ -496,6 +505,7 @@ async function wantAct(el) {
       } catch (err) { WANT = null; await render(); throw err; }
       return;
     }
+    if (a === "copy-titles") { const names = shownTitles(); return copyText(names.join("\n"), `Copied ${titleCount(names.length)}.`); }
     if (a === "to-downloads") return $("#downloads").closest(".card").scrollIntoView({ behavior: "smooth" });
     if (a === "clear-filters") { wantFilter = {}; return drawWant(); }
     if (a === "restore") {
@@ -580,7 +590,7 @@ card({
     return `<div class="toolbar"><button class="btn primary" id="abs-sync">Refresh from Audiobookshelf</button>
         <span class="small muted">${ABS_STATUS.last_sync ? `last refreshed ${ABS_STATUS.last_sync.replace("T", " ").slice(0, 16)} UTC` : "never refreshed"}${ABS_STATUS.auto_sync_minutes ? ` · auto every ${ABS_STATUS.auto_sync_minutes} min` : ""}</span>
         ${ABS_STATUS.last_error ? `<span class="small" style="color:var(--neg)">${esc(ABS_STATUS.last_error)}</span>` : ""}<span class="spacer"></span>
-        <label class="small">Library <select id="abs-lib"><option value="all">All libraries</option>${ABS.libraries.map(l => `<option value="${esc(l.id)}" ${l.id === absLib ? "selected" : ""}>${esc(l.name)} (${fmt(l.items)})</option>`).join("")}</select></label></div>
+        ${ABS.libraries.length < 2 ? "" : `<label class="small">Library <select id="abs-lib"><option value="all">All libraries</option>${ABS.libraries.map(l => `<option value="${esc(l.id)}" ${l.id === absLib ? "selected" : ""}>${esc(l.name)} (${fmt(l.items)})</option>`).join("")}</select></label>`}</div>
       <div class="tiles" style="margin-top:12px">${t("Audiobooks", fmt(every.length), `${fmt(ABS.series.filter(inLib).length)} series`)}
         ${t("Read", fmt(every.length - unread), `${fmt(sum(b => b.read && !b.finished))} known only from Goodreads`)}
         ${t("Unread", fmt(unread), `${fmt(sum(b => !b.read && b.progress > 0))} in progress`)}
@@ -648,7 +658,7 @@ card({
     return listTable(rows, [
       { h: "Book", f: b => `<a href="${esc(b.goodreads_url)}" target="_blank" rel="noopener">${esc(b.title)}</a><div class="sub">${esc(b.author)}${b.goodreads_shelf ? ` · on your ${esc(b.goodreads_shelf)} shelf` : ""}</div>` },
       { h: "Started", num: true, f: b => b.started || "—" },
-      { h: "Finished", num: true, f: b => b.date_reliable ? `<b>${b.finished}</b>` : `<span class="muted" title="Many books were marked finished on this day">~${b.finished || "unknown"}</span><div class="sub">bulk-marked, not a real date</div>` },
+      { h: "Finished", num: true, f: b => b.date_reliable ? `<b>${b.finished}</b>` : `<span class="muted" title="Many books were marked finished on this day">~${b.finished || "unknown"}</span><div class="sub">bulk-marked</div>` },
       { h: "", f: b => `<button class="mini" data-gap="${esc(b.item_id)}" data-on="${b.handled ? "" : "1"}">${b.handled ? "Put back" : "Done"}</button>` },
     ]) + more;
   },
@@ -669,12 +679,12 @@ function absTable() {
   const listed = new Map((WANT || []).flatMap(e => [e.name, e.hardcover_name].filter(Boolean).map(s => [s.toLowerCase(), e])));
   const rows = ABS.series.map((g, i) => ({ ...g, i })).filter(g => inLib(g) && ABS_VIEWS[absView][1](g) && (hit(`${g.name} ${g.author}`) || g.books.some(b => hit(b.title))));
   if (!rows.length) return `<div class="empty">No series here.</div>`;
-  return `<div class="table-wrap tall"><table><thead><tr><th>Series</th><th>Progress</th><th class="num">Left</th><th class="num">Hours left</th><th class="num">Downloaded</th><th class="num">Last played</th><th></th></tr></thead><tbody>
+  return `<div class="table-wrap tall"><table class="abs"><thead><tr><th>Series</th><th>Progress</th><th class="num">Left</th><th class="num">Hours left</th><th class="num">Downloaded</th><th class="num">Last played</th><th></th></tr></thead><tbody>
     ${rows.map(g => { const open = absOpen.has(g.i);
       return `<tr><td><button class="disclose" data-abs-open="${g.i}" aria-expanded="${open}" aria-label="Show books">${open ? "▾" : "▸"}</button><b>${esc(g.name)}</b>${g.is_complete ? ` <span class="pill">complete</span>` : ""}<div class="sub">${esc(g.author)}</div></td>
         <td style="min-width:150px" data-v="${g.read / g.have}"><div class="meter thin"><div style="width:${g.read / g.have * 100}%"></div></div><span class="small muted">${g.read} of ${g.have} read${g.listening ? ` · ${g.listening} in progress` : ""}</span></td>
         <td class="num">${g.left}</td><td class="num" data-v="${g.hours_left}">${hrs(g.hours_left)}</td>
-        <td class="num" data-v="${g.have}">${g.have}${g.released ? `<div class="sub">of ${g.released} released</div>` : ""}</td><td class="num">${when(g.last_played)}</td>
+        <td class="num" data-v="${g.have}">${g.have}${g.released ? `<div class="sub">of ${g.released} released</div>` : ""}</td><td class="num ${g.last_played ? "" : "never"}">${when(g.last_played)}</td>
         <td>${listed.has(g.name.toLowerCase()) ? `<span class="pill">${listed.get(g.name.toLowerCase()).hidden ? "not interested" : "on your list"}</span>` : g.left ? `<button class="mini" data-abs-add="${g.i}">Add to list</button>` : ""}</td></tr>
         ${open ? `<tr class="detail"><td colspan="7"><div class="vol-list">${g.books.map(b => `<div class="${b.read ? "is-read" : ""}"><span class="muted">${b.position == null ? "" : num(b.position) + (b.position_end > b.position ? `–${b.position_end}` : "")}</span> ${esc(b.title)} <span class="small muted">${hrs(b.hours)}</span>
           ${b.read ? pill(b.finished ? "finished" : "read on Goodreads", "s1") : b.progress > 0 ? pill(`${Math.round(b.progress * 100)}% listened`, "s2") : ""}</div>`).join("")}</div></td></tr>` : ""}`; }).join("")}
