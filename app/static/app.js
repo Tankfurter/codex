@@ -20,6 +20,12 @@ async function post(url, body = {}) {
 const stars = r => r ? "★".repeat(r) + "☆".repeat(5 - r) : "unrated";
 
 let S = null;          // stats payload
+// Calendar maths on the server's "YYYY-MM-DD". new Date("2027-01-01") is midnight UTC, which west of Greenwich is
+// still 31 Dec, so never mix it with local getters such as getFullYear(): stay in UTC or use the string.
+const thisYear = () => +S.today.slice(0, 4);
+const dayOfYear = () => (Date.parse(S.today) - Date.UTC(thisYear(), 0, 1)) / 864e5 + 1;
+const daysInYear = () => (Date.UTC(thisYear() + 1, 0, 1) - Date.UTC(thisYear(), 0, 1)) / 864e5;
+const PROJECT_FROM_DAY = 14;  // one book on 1 January is not "on track for ~365"
 let BOOKS = null;      // /api/books, fetched on demand
 let IMPORTS = null;    // /api/imports, fetched on demand
 let RADAR = null;      // /api/radar
@@ -130,18 +136,18 @@ const hideTip = () => (tip.hidden = true);
 card({
   tab: "overview", span: 12, plain: true,
   html() {
-    const k = S.kpis, y = new Date(S.today).getFullYear(), goal = S.goal;
-    const doy = Math.floor((new Date(S.today) - new Date(y, 0, 1)) / 864e5) + 1;
-    const expected = goal ? goal * doy / 365 : 0;
+    const k = S.kpis, y = thisYear(), goal = S.goal;
+    const doy = dayOfYear(), projected = doy >= PROJECT_FROM_DAY ? k.projected_year : null;
+    const expected = goal ? goal * doy / daysInYear() : 0;
     const pct = goal ? Math.min(100, k.this_year_books / goal * 100) : 0;
     const diff = goal ? Math.round(k.this_year_books - expected) : 0;
     return `<div class="hero">
       <div><div class="figure">${fmt(k.this_year_books)}</div><div class="caption">books finished in ${y} · ${fmt(k.this_year_pages)} pages${k.this_year_estimated ? `<br><span class="small muted">${k.this_year_estimated} without a Goodreads Date Read — dates inferred</span>` : ""}</div></div>
       <div class="goal">
         ${goal ? `<div class="goal-row"><span>Goal <b>${goal}</b> · ${Math.round(pct)}%</span>
-          <span>${diff >= 0 ? `${diff} ahead of pace` : `${-diff} behind pace`} · on track for ~${k.projected_year}</span></div>
+          <span>${diff >= 0 ? `${diff} ahead of pace` : `${-diff} behind pace`}${projected != null ? ` · on track for ~${projected}` : ""}</span></div>
           <div class="meter" title="${k.this_year_books} of ${goal}"><div style="width:${pct}%"></div><i style="left:${Math.min(100, expected / goal * 100)}%" title="Where you'd be at an even pace"></i></div>`
-          : `<div class="goal-row"><span>On track for ~${k.projected_year} books this year</span></div>`}
+          : `<div class="goal-row"><span>${projected != null ? `On track for ~${projected} books this year` : "Too early in the year for a projection"}</span></div>`}
         <div class="goal-row"><span class="goal-edit">Yearly goal <input id="goal" type="number" min="0" value="${goal || ""}" placeholder="none"></span>
           <span class="muted">${k.days_since_finish != null ? `last finish ${k.days_since_finish === 0 ? "today" : k.days_since_finish === 1 ? "yesterday" : k.days_since_finish + " days ago"}` : ""}</span></div>
       </div></div>`;
@@ -178,7 +184,7 @@ card({
   tab: "overview", span: 8, height: 340, title: "The yearly race",
   sub: "Cumulative books by day of year — this year vs. every year before",
   chart(p) {
-    const year = new Date(S.today).getFullYear();
+    const year = thisYear();
     const years = Object.keys(S.race).map(Number);
     const past = years.filter(y => y !== year);
     const best = past.sort((a, b) => S.race[b].at(-1)[1] - S.race[a].at(-1)[1])[0];
@@ -191,7 +197,7 @@ card({
         endLabel: (isCur || isBest) ? { show: true, formatter: `${y}: {@[1]}`, color: p.ink2, fontSize: 11.5 } : undefined,
       });
     });
-    if (S.goal) series.push(line(p, [[0, 0], [366, S.goal]], p.muted, { name: "Goal pace", lineStyle: { width: 1, color: p.muted }, z: 2 }));
+    if (S.goal) series.push(line(p, [[0, 0], [daysInYear(), S.goal]], p.muted, { name: "Goal pace", lineStyle: { width: 1, color: p.muted }, z: 2 }));
     return base(p, {
       grid: { left: 8, right: 90, top: 32, bottom: 4, containLabel: true },
       legend: { top: 0, left: 0, textStyle: { color: p.ink2 }, icon: "roundRect", itemHeight: 3, itemWidth: 14 },
@@ -236,7 +242,7 @@ card({
   tab: "overview", span: 6, height: 300, title: "Books per year",
   chart: p => base(p, {
     xAxis: cat(p, S.per_year.map(r => r.year)), yAxis: val(p),
-    series: [bar(p, S.per_year.map(r => ({ value: r.books, itemStyle: { color: r.year === new Date(S.today).getFullYear() ? p.s[0] : p.seq[2], borderRadius: [4, 4, 0, 0] } })),
+    series: [bar(p, S.per_year.map(r => ({ value: r.books, itemStyle: { color: r.year === thisYear() ? p.s[0] : p.seq[2], borderRadius: [4, 4, 0, 0] } })),
       { name: "Books", label: { show: true, position: "top", color: p.ink2, fontSize: 11 } })],
   }),
   table: () => [["Year", "Books", "Pages", "Avg rating"], S.per_year.map(r => [String(r.year), r.books, r.pages, r.avg_rating])],
@@ -395,8 +401,8 @@ card({
     const add = (d, k, t) => { if (!d || d.length < 7) return; const m = d.slice(0, 7); (months[m] ??= { s: [], a: [] })[k].push(t); };
     RADAR.upcoming.forEach(e => add(e.release_date, "s", `${e.series_name} #${e.position_raw}`));
     (DISCOVER?.upcoming || []).forEach(e => add(e.release_date, "a", `${e.title} — ${e.author}`));
-    const horizon = new Date(S.today); horizon.setMonth(horizon.getMonth() + 24);
-    const keys = Object.keys(months).sort().filter(k => k <= horizon.toISOString().slice(0, 7));
+    const horizon = `${thisYear() + 2}${S.today.slice(4, 7)}`;
+    const keys = Object.keys(months).sort().filter(k => k <= horizon);
     if (!keys.length) return null;
     const label = k => `${MONTHS[+k.slice(5) - 1]} ${k.slice(2, 4)}`;
     return base(p, {
@@ -1253,9 +1259,10 @@ addEventListener("hashchange", () => {
   if (t && t !== current && TABS.some(([id]) => id === t)) { current = t; localStorage.setItem("tab", t); render(); }
 });
 
+let loadedOn = null;  // browser's calendar day at the last load
 async function load() {
   const [s, r] = await Promise.all([fetch("/api/stats").then(x => x.json()), fetch(`/api/radar${showExtras ? "?extras=1" : ""}`).then(x => x.json()).catch(() => null)]);
-  S = s; RADAR = r;
+  S = s; RADAR = r; loadedOn = new Date().toDateString();
   IMPORTS = null; BOOKS = null; DATES = null;
   WANT = SUGGEST = ABS = ABS_STATUS = GAPS = null;  // next.js
   DISCOVER = RADAR?.meta?.has_token ? await fetch("/api/discover").then(x => x.json()).catch(() => null) : null;
@@ -1264,6 +1271,13 @@ async function load() {
   $("#last-import").textContent = li ? `updated ${li.imported_at.slice(0, 10)}` : "";
   await render();
 }
+
+// A tab left open past midnight would keep yesterday's "today" (and on 1 January, last year): fetch again.
+function reloadOnNewDay() {
+  if (!document.hidden && loadedOn && loadedOn !== new Date().toDateString()) load().catch(() => {});
+}
+document.addEventListener("visibilitychange", reloadOnNewDay);
+setInterval(reloadOnNewDay, 60000);
 
 // --------------------------------------------------------------- import ----
 function toast(msg, ms = 5000) {
